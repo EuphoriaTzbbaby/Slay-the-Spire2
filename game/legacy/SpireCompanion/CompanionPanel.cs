@@ -17,6 +17,7 @@ internal sealed class CompanionPanel
     private readonly ConcurrentQueue<Action> mainQueue = new();
     private ChatPanel chat = null!;
     private PanelContainer panel = null!;
+    private bool expandedWindow;
     private Label status = null!;
     private Label stateLabel = null!;
     private readonly SceneTree tree;
@@ -29,6 +30,7 @@ internal sealed class CompanionPanel
     private Button autoToggle = null!;
     private bool autoEnabled;
     private CancellationTokenSource? autoCts;
+    private long autoRequest;
     private string autoPending = "";
     private string[] autoPendingIds = [];
     private readonly HashSet<string> autoSelectedIds = [];
@@ -53,14 +55,29 @@ internal sealed class CompanionPanel
     private Label decisionStatus = null!;
     private string decisionSignature = "";
     private Button toggle = null!;
+    private VoiceHudButton? voiceHud;
     private Button solverStart = null!;
     private Button solverToggle = null!;
     private bool solverAuto;
     private bool solverSuspended;
     private bool voiceEnabled;
-    private Button voiceToggle = null!;
+    private bool voiceOutputEnabled;
+    private bool stoppingSpeech;
+    private OptionButton interactionMode = null!;
+    private Button voiceListen = null!;
+    private Button voiceStopSpeech = null!;
+    private Button voiceTest = null!;
     private Label voiceStatus = null!;
     private readonly VoiceClient voice = new();
+    private readonly VoiceServiceHost voiceService = new(() => VoiceLaunchPlan.Discover(
+        Path.GetDirectoryName(typeof(CompanionPanel).Assembly.Location) is { Length: > 0 } directory
+            ? directory : Path.Combine(AppContext.BaseDirectory, "mods", "SpireCompanion")));
+    private readonly DoubleTapShortcut voiceShortcut = new();
+    private bool voiceChatActive;
+    private readonly VoiceInputQueue voiceInputs = new();
+    private string voiceDraftId = "", interruptedVoiceQuestion = "";
+    private string voiceStartingSession = "";
+    private string voiceGroup = Guid.NewGuid().ToString("N");
     private readonly RunPlan plan = new();
     private Label planLabel = null!;
     private string planPath = "";
@@ -78,12 +95,13 @@ internal sealed class CompanionPanel
     private bool f9Down;
     private bool wDown;
     private double lastWTap = -10;
-    private string message = "只读建议：不会自动出牌，自动执行交给求解器。";
+    private string message = "可用文字或语音指挥游戏内点击；完成当前操作后停下。";
 
     public CompanionPanel(SceneTree tree)
     {
         this.tree = tree;
         var layer = new CanvasLayer { Layer = 90 };
+        layer.SetMeta("spire_companion_ui", true);
         panel = new PanelContainer { Position = new Vector2(24, 70) };
         // Use game fonts, never depend on operating-system font enumeration.
         panel.Theme = new Theme();
@@ -101,30 +119,36 @@ internal sealed class CompanionPanel
         layout.AddChild(header);
         var title = new Label
         {
-            Text = "尖塔 AI 陪玩", SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+            Text = "尖塔搭子", SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
             VerticalAlignment = VerticalAlignment.Center, MouseFilter = Control.MouseFilterEnum.Stop
         };
-        title.AddThemeFontSizeOverride("font_size", 24);
+        title.AddThemeFontSizeOverride("font_size", 20);
         title.GuiInput += input =>
         {
             if (input is InputEventMouseButton mouse && mouse.ButtonIndex == MouseButton.Left && mouse.Pressed)
             { dragging = true; dragOffset = title.GetGlobalMousePosition() - panel.Position; }
         };
         header.AddChild(title);
-        if (UiStyle.Avatar is { } face)
-            header.AddChild(new TextureRect
-            {
-                Texture = face, CustomMinimumSize = new Vector2(44, 44),
-                ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize, StretchMode = TextureRect.StretchModeEnum.KeepAspectCentered
-            });
         stateLabel = new Label { Text = "就绪", VerticalAlignment = VerticalAlignment.Center };
         stateLabel.AddThemeColorOverride("font_color", UiStyle.Good);
-        header.AddChild(stateLabel);
+        var indicators = new HBoxContainer();
+        indicators.AddThemeConstantOverride("separation", 8);
+        stateLabel.AddThemeFontSizeOverride("font_size", 14);
+        indicators.AddChild(stateLabel);
         autoLabel = new Label { Text = "自动：关", VerticalAlignment = VerticalAlignment.Center };
         autoLabel.AddThemeColorOverride("font_color", UiStyle.Muted);
-        header.AddChild(autoLabel);
-        var close = new Button { Text = "关闭" }; close.Pressed += () => panel.Hide();
-        UiStyle.Size(close, 40, 84); header.AddChild(close);
+        autoLabel.AddThemeFontSizeOverride("font_size", 14);
+        indicators.AddChild(autoLabel);
+        var resize = new Button { Text = "展开", TooltipText = "切换小窗口与大窗口" };
+        resize.Pressed += () => { expandedWindow = !expandedWindow; resize.Text = expandedWindow ? "缩小" : "展开"; };
+        UiStyle.Size(resize, 36, 56); header.AddChild(resize);
+        var collapse = new Button { Text = "收起", TooltipText = "隐藏窗口，保持语音；点击左上角 AI 搭子恢复" };
+        collapse.Pressed += () => panel.Hide();
+        UiStyle.Size(collapse, 36, 56); header.AddChild(collapse);
+        var close = new Button { Text = "关闭" };
+        close.Pressed += () => { if (voiceChatActive) CloseVoiceChat(); panel.Hide(); };
+        UiStyle.Size(close, 36, 56); header.AddChild(close);
+        layout.AddChild(indicators);
 
         tabs = new TabContainer { SizeFlagsVertical = Control.SizeFlags.ExpandFill }; layout.AddChild(tabs);
         chatScroll = Page("聊天", out var chatBody);
@@ -152,23 +176,15 @@ internal sealed class CompanionPanel
         autoEnabled = saved.AutoEnabled;
         solverAuto = saved.SolverAuto;
         voiceEnabled = saved.VoiceEnabled;
+        voiceOutputEnabled = voiceEnabled && saved.VoiceOutputEnabled;
         autoToggle = new Button { Text = autoEnabled ? "局外自动操作：开" : "局外自动操作：关" };
         autoToggle.Pressed += ToggleAuto;
         UiStyle.Secondary(autoToggle); UiStyle.Size(autoToggle, 44);
         controlCard.AddChild(autoToggle);
         controlCard.AddChild(UiStyle.Hint("开启后由模型在奖励结算/休息点/商店/选牌/事件/地图/遗物/宝箱里选一项并执行，同一界面状态只操作一次（选牌会自动确认）；战斗仍归求解器。发消息或取消会暂停自动，点「恢复自动执行」继续。"));
+        controlCard.AddChild(UiStyle.Hint("单次指令无需开启自动：直接说「帮我选一张牌」「这里休息」「买这件商品」。按当前界面选择并点击后停止；问「哪张更好」只给建议。「暂停所有本模块动作」或语音「暂停」可取消尚未执行的操作。"));
         resumeAuto = new Button { Text = "恢复自动执行", Visible = false };
         resumeAuto.Pressed += ResumeAuto;
-        voiceToggle = new Button { Text = voiceEnabled ? "语音输入：开" : "语音输入：关" };
-        voiceToggle.Pressed += ToggleVoice;
-        UiStyle.Secondary(voiceToggle); UiStyle.Size(voiceToggle, 40);
-        controlCard.AddChild(voiceToggle);
-        voiceStatus = new Label { Text = voiceEnabled ? "语音：等待连接" : "语音：未开启" };
-        voiceStatus.AddThemeColorOverride("font_color", UiStyle.Muted);
-        controlCard.AddChild(voiceStatus);
-        voice.StatusChanged += status => mainQueue.Enqueue(() => { if (voiceStatus != null) voiceStatus.Text = "语音：" + status; });
-        voice.TextReceived += (id, text) => mainQueue.Enqueue(() => HandleVoiceText(id, text));
-        voice.IntentReceived += (id, intent) => mainQueue.Enqueue(() => HandleVoiceIntent(id, intent));
         UiStyle.Primary(resumeAuto); UiStyle.Size(resumeAuto, 42);
         controlCard.AddChild(resumeAuto);
         solverToggle = new Button { Text = solverAuto ? "自动接管战斗：开" : "自动接管战斗：关" };
@@ -191,10 +207,74 @@ internal sealed class CompanionPanel
         UiStyle.Ghost(export); UiStyle.Size(export, 40);
         debugCard.AddChild(export);
 
+        var voiceCard = UiStyle.Card(settingsBody, "交流方式");
+        interactionMode = new OptionButton();
+        interactionMode.AddItem("文字 → 文字");
+        interactionMode.AddItem("语音 → 文字");
+        interactionMode.AddItem("语音 → 语音（保留文字）");
+        interactionMode.Select(!voiceEnabled ? 0 : voiceOutputEnabled ? 2 : 1);
+        interactionMode.ItemSelected += SetInteractionMode;
+        UiStyle.Size(interactionMode, 42);
+        voiceCard.AddChild(interactionMode);
+        var voiceButtons = new HBoxContainer();
+        voiceListen = new Button { Text = "开始语音", TooltipText = "QQ 开启持续语音聊天，再按 QQ 关闭" };
+        voiceListen.Pressed += () => ToggleVoiceChat();
+        voiceStopSpeech = new Button { Text = "停止播报", Disabled = !voiceEnabled };
+        voiceStopSpeech.Pressed += () => _ = StopPlaybackForInputAsync();
+        voiceTest = new Button { Text = "试听", Disabled = !voiceEnabled };
+        voiceTest.Pressed += () => { if (voiceEnabled) _ = voice.SpeakAsync("你好，我是你的尖塔搭子。语音播报测试成功。", "voice-test"); };
+        UiStyle.Primary(voiceListen); UiStyle.Secondary(voiceStopSpeech); UiStyle.Ghost(voiceTest);
+        foreach (var button in new[] { voiceListen, voiceStopSpeech, voiceTest })
+        { UiStyle.Size(button, 40); button.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill; voiceButtons.AddChild(button); }
+        voiceCard.AddChild(voiceButtons);
+        voiceStatus = new Label { Text = "语音聊天已关闭，QQ 开启。", AutowrapMode = TextServer.AutowrapMode.WordSmart };
+        voiceStatus.AddThemeColorOverride("font_color", UiStyle.Muted);
+        voiceCard.AddChild(voiceStatus);
+        voiceCard.AddChild(UiStyle.Hint("QQ 开关语音；稍停发送，思考时可补充。收起窗口仍可说话。"));
+        voice.StatusChanged += value => mainQueue.Enqueue(() => { if (voiceEnabled) voiceStatus.Text = "语音：" + value; });
+        voice.Connected += session => QueueVoice(session, () =>
+        {
+            ClearVoiceTurns();
+            if (voiceChatActive) PrepareVoiceInput(session);
+            else voiceStatus.Text = "语音服务已连接，QQ 开启持续聊天。";
+        });
+        voice.InputStarted += (session, id) => QueueVoice(session, () =>
+        {
+            if (!voiceEnabled || !voiceChatActive) return;
+            voiceDraftId = id;
+            chat.ShowVoicePreview("");
+            voiceGroup = Guid.NewGuid().ToString("N");
+            SuspendAuto("你在和搭子讨论，自动操作已暂停；点「恢复自动执行」继续。");
+        });
+        voice.InputPartial += (session, id, text) => QueueVoice(session, () =>
+        {
+            if (id != voiceDraftId) return;
+            chat.ShowVoicePreview(text);
+            InterruptReplyForVoice();
+        });
+        voice.InputEnded += (session, id) => QueueVoice(session, () =>
+        {
+            if (id != voiceDraftId) return;
+            voiceDraftId = "";
+            chat.ShowVoicePreview(null);
+        });
+        voice.TextReceived += (session, id, text) => QueueVoice(session, () => HandleVoiceText(id, text));
+        voice.IntentReceived += (session, id, intent) => QueueVoice(session, () => HandleVoiceIntent(id, intent));
+
         chat = new ChatPanel(chatBody, settingsBody, mainQueue.Enqueue);
+        chat.InterruptSpeech += () => _ = StopPlaybackForInputAsync();
         chat.PlanProvider = () => plan.Describe();
-        chat.Interrupted += () => SuspendAuto("你在和搭子讨论，自动操作已暂停；点「恢复自动执行」继续。");
-        chat.UserSaid += NoteDirective;
+        chat.Interrupted += () =>
+        {
+            if (voiceEnabled && voice.IsConnected) _ = voice.StopSpeechAsync();
+            SuspendAuto("你在和搭子讨论，自动操作已暂停；点「恢复自动执行」继续。");
+        };
+        chat.ReplyReady += text => { if (voiceChatActive && voiceEnabled && voiceOutputEnabled) _ = voice.SpeakAsync(text, voiceGroup); };
+        chat.UserSaid += text =>
+        {
+            if (!chat.IsSubmittingVoice) { voiceInputs.Clear(); interruptedVoiceQuestion = ""; }
+            NoteDirective(text, chat.IsCommandRequest);
+        };
         planLabel = new Label { Text = "本局计划：未设置", AutowrapMode = TextServer.AutowrapMode.WordSmart };
         planLabel.AddThemeColorOverride("font_color", UiStyle.Muted);
         controlCard.AddChild(planLabel);
@@ -203,22 +283,29 @@ internal sealed class CompanionPanel
         LoadPlan();
 
         layer.AddChild(panel);
+        var launchers = new HBoxContainer { Position = new Vector2(16, 16), Theme = panel.Theme, MouseFilter = Control.MouseFilterEnum.Ignore };
+        launchers.AddThemeConstantOverride("separation", 10);
         toggle = new Button
         {
-            Text = "AI 搭子", Icon = UiStyle.SmallAvatar, Position = new Vector2(16, 16),
+            Text = "AI 搭子", Icon = UiStyle.SmallAvatar, SizeFlagsVertical = Control.SizeFlags.ShrinkCenter,
             TooltipText = "显示或隐藏窗口（F9）", Theme = panel.Theme
         };
         UiStyle.Size(toggle, 44, 108);
         toggle.Pressed += () => panel.Visible = !panel.Visible;
-        layer.AddChild(toggle);
+        launchers.AddChild(toggle);
+        voiceHud = new VoiceHudButton(panel.Theme, () => ToggleVoiceChat(revealChat: false));
+        launchers.AddChild(voiceHud.Button);
+        layer.AddChild(launchers);
         autoLabel.Text = autoEnabled ? "自动：开" : "自动：关";
         solverToggle.Text = solverAuto ? "自动接管战斗：开" : "自动接管战斗：关";
         tree.Root.AddChild(layer);
-        if (voiceEnabled) StartVoice();
         tree.ProcessFrame += () => Tick(tree.Root.GetProcessDeltaTime());
         tree.Root.TreeExiting += () =>
         {
             autoCts?.Cancel();
+            voiceEnabled = false;
+            voice.Stop();
+            voiceService.Dispose();
             chat.Dispose();
             try { SolverBridge.StopOwned(); }
             catch (Exception error) { GD.PushError($"[SpireCompanion] shutdown_stop: {error}"); }
@@ -238,13 +325,19 @@ internal sealed class CompanionPanel
 
     private void Tick(double delta)
     {
+        PollVoiceShortcut(); // Closing wins over voice messages queued for this frame.
         while (mainQueue.TryDequeue(out var update)) update();
+        UpdateVoiceHud();
+        if (voiceChatActive && !voice.IsConnected && (voiceDraftId.Length > 0 || interruptedVoiceQuestion.Length > 0 || voiceInputs.Count > 0))
+            ClearVoiceTurns();
+        SubmitPendingVoiceTurn();
         var viewport = tree.Root.GetVisibleRect().Size;
-        var width = Math.Clamp(viewport.X - 40, 360, 620);
-        var height = Math.Clamp(viewport.Y - 100, 300, 720);
+        var width = Math.Clamp(viewport.X - 40, 340, expandedWindow ? 620 : 460);
+        var height = Math.Clamp(viewport.Y - 100, 300, expandedWindow ? 720 : 540);
         chatScroll.CustomMinimumSize = settingsScroll.CustomMinimumSize = gameScroll.CustomMinimumSize =
             new Vector2(width - 40, 140);
         panel.Size = new Vector2(width, height);
+        chat.SetTranscriptHeight(Math.Max(110, height - 400 - (voiceChatActive ? 36 : 0)));
         if (dragging)
         {
             if (!Input.IsMouseButtonPressed(MouseButton.Left)) dragging = false;
@@ -262,11 +355,13 @@ internal sealed class CompanionPanel
                 $"rect=({panel.Position.X},{panel.Position.Y},{panel.Size.X},{panel.Size.Y}) " +
                 $"tabs={tabs.GetTabCount()} titles={titles} current={tabs.CurrentTab} " +
                 $"scroll=({chatScroll.Size.X},{chatScroll.Size.Y}) page=({page?.Size.X},{page?.Size.Y}) " +
-                $"font_ready={panel.Theme.DefaultFont != null} visible={panel.Visible}");
+                $"font_ready={panel.Theme.DefaultFont != null} visible={panel.Visible} " +
+                $"voice_hud={voiceHud?.Button.GetGlobalRect()} voice_on={voiceChatActive} voice_icon={voiceHud?.Button.Icon != null}");
         }
         autoWait = Math.Max(0, autoWait - delta);
         solverRetry = Math.Max(0, solverRetry - delta);
         quipCooldown = Math.Max(0, quipCooldown - delta);
+        if (!autoEnabled || autoSuspended || chat.Busy) pendingShopId = "";
         if (pendingShopId.Length > 0)
         {
             pendingShopWait -= delta;
@@ -287,12 +382,12 @@ internal sealed class CompanionPanel
         if (pressed && !f9Down) panel.Visible = !panel.Visible;
         f9Down = pressed;
         var focus = panel.GetViewport()?.GuiGetFocusOwner();
+        var now = Time.GetTicksMsec() / 1000.0;
         if (focus is not (LineEdit or TextEdit))
         {
             bool wPressed = Input.IsPhysicalKeyPressed(Key.W);
             if (wPressed && !wDown)
             {
-                var now = Time.GetTicksMsec() / 1000.0;
                 if (now - lastWTap < 0.45) { lastWTap = -10; HotkeyToggleAuto(); }
                 else lastWTap = now;
             }
@@ -560,7 +655,7 @@ internal sealed class CompanionPanel
         if (!autoEnabled) StopAuto();
         else { autoActedKey = ""; autoWait = 0; }
         autoLabel.Text = autoEnabled ? "自动：开" : "自动：关";
-        new WindowState(autoEnabled, solverAuto, voiceEnabled).Save(windowStatePath);
+        new WindowState(autoEnabled, solverAuto, voiceEnabled, voiceOutputEnabled).Save(windowStatePath);
         Refresh();
     }
 
@@ -608,10 +703,12 @@ internal sealed class CompanionPanel
     /// <summary>Any interruption hands control back to the player until they explicitly resume.</summary>
     private void SuspendAuto(string why)
     {
+        autoRequest++;
+        autoCts?.Cancel();
+        pendingShopId = "";
         if (!autoEnabled || autoSuspended) return;
         autoSuspended = true;
         solverSuspended = true;
-        autoCts?.Cancel();
         autoPending = "";
         message = why;
         if (decisionStatus != null) decisionStatus.Text = why;
@@ -633,16 +730,34 @@ internal sealed class CompanionPanel
         Refresh();
     }
 
-    private void ToggleVoice()
+    private void QueueVoice(string session, Action update)
     {
-        voiceEnabled = !voiceEnabled;
-        voiceToggle.Text = voiceEnabled ? "语音输入：开" : "语音输入：关";
-        new WindowState(autoEnabled, solverAuto, voiceEnabled).Save(windowStatePath);
-        if (voiceEnabled) StartVoice(); else { voice.Stop(); voiceStatus.Text = "语音：未开启"; }
+        mainQueue.Enqueue(() => { if (voiceEnabled && session.Length > 0 && voice.SessionId == session) update(); });
+    }
+
+    private void SetInteractionMode(long index)
+    {
+        var wasEnabled = voiceEnabled;
+        voiceEnabled = index > 0;
+        voiceOutputEnabled = index == 2;
+        voiceStopSpeech.Disabled = voiceTest.Disabled = !voiceEnabled;
+        new WindowState(autoEnabled, solverAuto, voiceEnabled, voiceOutputEnabled).Save(windowStatePath);
+        if (!voiceEnabled)
+        {
+            voiceChatActive = false;
+            ClearVoiceTurns();
+            voiceStartingSession = "";
+            voice.Stop();
+            voiceStatus.Text = "语音聊天已关闭，QQ 开启。";
+        }
+        else if (!wasEnabled && voiceChatActive) StartVoice();
+        else if (voice.IsConnected) _ = voice.StopSpeechAsync();
+        UpdateVoiceChatButton();
     }
 
     private void StartVoice()
     {
+        voiceStartingSession = "";
         try
         {
             var directory = ProjectSettings.GlobalizePath("user://spire-companion");
@@ -650,32 +765,185 @@ internal sealed class CompanionPanel
             var token = Guid.NewGuid().ToString("N");
             var sessionPath = Path.Combine(directory, "voice-session.json");
             File.WriteAllText(sessionPath, System.Text.Json.JsonSerializer.Serialize(new { port = 17860, token, url = "ws://127.0.0.1:17860" }));
-            voice.Start(17860, token);
-            message = $"语音输入已开启，会话信息写入 {sessionPath}；启动 mock 或语音服务后会自动连接。";
+            if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(sessionPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            voiceService.BeginSession();
+            voice.Start(17860, token, cancel => voiceService.EnsureRunningAsync(17860, sessionPath, cancel));
+            message = "正在准备语音聊天，QQ 可随时关闭。";
             GD.Print($"[SpireCompanion] voice_start path={sessionPath}");
         }
         catch (Exception error)
         {
             voiceEnabled = false;
-            voiceToggle.Text = "语音输入：关";
+            voiceOutputEnabled = false;
+            voiceChatActive = false;
+            interactionMode.Select(0);
+            voiceStopSpeech.Disabled = voiceTest.Disabled = true;
+            UpdateVoiceChatButton();
+            new WindowState(autoEnabled, solverAuto).Save(windowStatePath);
             message = $"语音启动失败：{error.Message}";
             GD.PushError($"[SpireCompanion] voice_start: {error}");
         }
         if (decisionStatus != null) decisionStatus.Text = message;
     }
 
+    private void PollVoiceShortcut()
+    {
+        var focus = panel.GetViewport()?.GuiGetFocusOwner();
+        bool editingText = focus is (LineEdit or TextEdit) && focus.IsVisibleInTree();
+        bool allowed = tree.Root.HasFocus() && !editingText &&
+            !Input.IsKeyPressed(Key.Ctrl) && !Input.IsKeyPressed(Key.Meta) &&
+            !Input.IsKeyPressed(Key.Alt) && !Input.IsKeyPressed(Key.Shift);
+        if (voiceShortcut.Update(Input.IsPhysicalKeyPressed(Key.Q), Time.GetTicksMsec() / 1000.0, allowed))
+        {
+            GD.Print("[SpireCompanion] voice_shortcut_triggered");
+            ToggleVoiceChat();
+        }
+    }
+
+    private void UpdateVoiceChatButton()
+    {
+        voiceListen.Text = voiceChatActive ? "关闭语音" : "开始语音";
+        UpdateVoiceHud();
+    }
+
+    private void UpdateVoiceHud()
+    {
+        chat?.ShowVoiceTurn(voiceChatActive, voice.IsSpeaking, voice.IsListening, stoppingSpeech);
+        voiceHud?.SetState(!voiceChatActive ? VoiceHudState.Off
+            : voice.HasError ? VoiceHudState.Unavailable
+            : !voice.IsConnected || voiceStartingSession.Length > 0 ? VoiceHudState.Connecting
+            : voice.IsListening ? VoiceHudState.Listening : VoiceHudState.Unavailable);
+    }
+
+    private async Task StopPlaybackForInputAsync()
+    {
+        if (!voiceChatActive || !voice.IsConnected || stoppingSpeech) return;
+        stoppingSpeech = true;
+        try { await voice.StopSpeechAsync().ConfigureAwait(false); }
+        finally { mainQueue.Enqueue(() => stoppingSpeech = false); }
+    }
+
+    private void CloseVoiceChat()
+    {
+        interactionMode.Select(0);
+        SetInteractionMode(0); // Abort the socket now; service disconnect cleanup closes the microphone.
+        GD.Print("[SpireCompanion] voice_chat_closed");
+    }
+
+    /// <summary>QQ and the button toggle sustained capture; no one-shot rearming per sentence.</summary>
+    private void ToggleVoiceChat(bool revealChat = true)
+    {
+        if (voiceChatActive) { CloseVoiceChat(); return; }
+        if (revealChat)
+        {
+            panel.Show();
+            tabs.CurrentTab = 0;
+            chatScroll.ScrollVertical = 0;
+        }
+        if (!voiceEnabled)
+        {
+            interactionMode.Select(2);
+            SetInteractionMode(2);
+        }
+        if (!voiceEnabled) return;
+        voiceChatActive = true;
+        if (!voice.Running) StartVoice();
+        if (!voiceChatActive) return;
+        UpdateVoiceChatButton();
+        if (voice.IsConnected) PrepareVoiceInput(voice.SessionId);
+        else voiceStatus.Text = "语音聊天：正在连接，QQ 可随时关闭。";
+        GD.Print($"[SpireCompanion] voice_chat_opened output={voiceOutputEnabled}");
+    }
+
+    private void PrepareVoiceInput(string session)
+    {
+        if (!voiceChatActive || voiceStartingSession == session) return;
+        voiceStartingSession = session;
+        _ = PrepareVoiceInputAsync(session);
+    }
+
+    private async Task PrepareVoiceInputAsync(string session)
+    {
+        var started = await voice.StartListeningAsync(continuous: true).ConfigureAwait(false);
+        QueueVoice(session, () =>
+        {
+            voiceStartingSession = "";
+            if (!started)
+            {
+                var internalAudioFailure = voice.LastError?.Contains("-9986", StringComparison.Ordinal) == true;
+                var detail = voiceStatus.Text;
+                GD.Print($"[SpireCompanion] voice_input_start_failed internal_portaudio={internalAudioFailure}");
+                CloseVoiceChat();
+                voiceStatus.Text = detail;
+                if (internalAudioFailure) _ = RecycleAudioServiceAsync();
+            }
+        });
+    }
+
+    private async Task RecycleAudioServiceAsync()
+    {
+        bool recycled;
+        try { recycled = await voiceService.RecycleOwnedAsync().ConfigureAwait(false); }
+        catch (Exception error)
+        {
+            GD.PushWarning($"[SpireCompanion] voice_recycle_failed {error.GetType().Name}");
+            mainQueue.Enqueue(() => { if (!voiceChatActive) voiceStatus.Text = "语音进程回收未完成，请退出游戏后重试。"; });
+            return;
+        }
+        mainQueue.Enqueue(() =>
+        {
+            if (!voiceChatActive)
+                voiceStatus.Text = recycled ? "麦克风后端出错，自启语音进程已回收；再次 QQ 将重新启动。"
+                    : "麦克风后端出错；当前不是游戏自启进程，请开发者检查手动语音服务。";
+        });
+    }
+
+    private void ClearVoiceTurns()
+    {
+        voiceInputs.Clear();
+        voiceDraftId = interruptedVoiceQuestion = "";
+        chat?.ShowVoicePreview(null);
+    }
+
+    private void InterruptReplyForVoice()
+    {
+        var previous = chat.InterruptForVoice();
+        if (previous.Length > 0) interruptedVoiceQuestion = previous;
+    }
+
+    private void SubmitPendingVoiceTurn()
+    {
+        if (!voiceChatActive || !voice.IsConnected || voiceDraftId.Length > 0 || chat.Busy) return;
+        var turn = voiceInputs.TakeTurn(voice.SessionId, interruptedVoiceQuestion);
+        if (turn != null)
+        {
+            var accepted = chat.SubmitVoice(turn.Question, turn.NewText);
+            foreach (var input in turn.Inputs) _ = voice.AckAsync(input.InputId, accepted ? "accepted" : "rejected");
+            interruptedVoiceQuestion = "";
+            if (!accepted) chat.Notify("这句话暂时无法提交，请检查聊天设置后重试。");
+        }
+        else if (interruptedVoiceQuestion.Length > 0)
+        {
+            // A noise/empty utterance must not leave an interrupted valid question unanswered.
+            var previous = interruptedVoiceQuestion;
+            interruptedVoiceQuestion = "";
+            chat.SubmitVoice(previous, "");
+        }
+    }
+
     private void HandleVoiceText(string inputId, string text)
     {
-        if (chat.Busy)
+        if (!voiceEnabled || !voiceChatActive) return;
+        if (interruptedVoiceQuestion.Length + voiceInputs.TextLength + text.Length > 8000 || !voiceInputs.TryEnqueue(voice.SessionId, inputId, text))
         {
-            message = "语音输入被忽略：上一条还在回复。";
+            message = "这一轮补充较多，请等回复后再继续；刚才这句尚未提交。";
+            chat.Notify(message);
             _ = voice.AckAsync(inputId, "rejected");
         }
         else
         {
-            chat.SubmitExternal(text);
-            message = $"语音输入：{text}";
-            _ = voice.AckAsync(inputId, "accepted");
+            InterruptReplyForVoice();
+            message = "听到了，正在结合你的补充准备回复。";
         }
         if (decisionStatus != null) decisionStatus.Text = message;
         GD.Print($"[SpireCompanion] voice_input id={inputId} text={text}");
@@ -683,24 +951,27 @@ internal sealed class CompanionPanel
 
     private void HandleVoiceIntent(string inputId, string intent)
     {
+        if (!voiceEnabled || !voiceChatActive) return;
         var handled = true;
         switch (intent)
         {
             case "pause":
+                chat.Cancel();
                 if (autoEnabled) SuspendAuto("语音：已暂停自动操作，说「恢复」继续。");
                 if (SolverBridge.Owned) { solverSuspended = true; try { SolverBridge.StopOwned(); } catch (Exception e) { GD.PushError($"[SpireCompanion] voice_stop_solver: {e}"); } }
                 break;
             case "resume":
-                ResumeAuto();
-                chat.Notify("语音：已恢复自动执行。");
+                handled = autoEnabled;
+                if (handled) { ResumeAuto(); chat.Notify("语音：已恢复自动执行。"); }
                 break;
             case "handoff":
-                try { if (!SolverBridge.Owned && SolverBridge.CanStart) SolverBridge.Start(); }
+                try { handled = SolverBridge.Owned || SolverBridge.CanStart; if (!SolverBridge.Owned && handled) SolverBridge.Start(); }
                 catch (Exception error) { GD.PushWarning($"[SpireCompanion] voice_handoff: {error.Message}"); handled = false; }
                 break;
             default: handled = false; break;
         }
         _ = voice.AckAsync(inputId, handled ? "accepted" : "ignored");
+        if (!handled) chat.Notify("这条语音口令当前不可执行，请检查自动开关或战斗状态。");
         GD.Print($"[SpireCompanion] voice_intent intent={intent} handled={handled}");
     }
 
@@ -710,7 +981,7 @@ internal sealed class CompanionPanel
         if (solverAuto) solverSuspended = false;
         solverToggle.Text = solverAuto ? "自动接管战斗：开" : "自动接管战斗：关";
         message = solverAuto ? "已开启自动接管：每场战斗开始后自动交给 CombatSolver。" : "已关闭自动接管，战斗需要手动点。";
-        new WindowState(autoEnabled, solverAuto, voiceEnabled).Save(windowStatePath);
+        new WindowState(autoEnabled, solverAuto, voiceEnabled, voiceOutputEnabled).Save(windowStatePath);
         solverRetry = 0;
         Refresh();
     }
@@ -736,10 +1007,15 @@ internal sealed class CompanionPanel
 
     private void StopAuto()
     {
+        autoRequest++;
+        pendingShopId = "";
+        autoSelectPendingConfirm = false;
+        autoPendingIds = [];
+        autoSelectedIds.Clear();
         autoEnabled = false;
         if (autoToggle != null) autoToggle.Text = "局外自动操作：关";
         if (autoLabel != null) autoLabel.Text = "自动：关";
-        if (windowStatePath.Length > 0) new WindowState(false, solverAuto, voiceEnabled).Save(windowStatePath);
+        if (windowStatePath.Length > 0) new WindowState(false, solverAuto, voiceEnabled, voiceOutputEnabled).Save(windowStatePath);
         autoPending = "";
         autoCts?.Cancel();
         autoCts = null;
@@ -748,7 +1024,7 @@ internal sealed class CompanionPanel
     /// <summary>Auto mode only ever acts on an executable screen, one decision per observed state.</summary>
     private void AutoStep(GameSnapshot next)
     {
-        if (!autoEnabled || autoSuspended || SolverBridge.Owned) return;
+        if (!autoEnabled || autoSuspended || chat.Busy || SolverBridge.Owned) return;
         if (autoPending.Length > 0 || autoWait > 0)
         {
             if (autoWait > 0 && next.Room is { } waiting && waiting.Options.Length > 0)
@@ -852,11 +1128,15 @@ internal sealed class CompanionPanel
         autoCts = new CancellationTokenSource();
         autoCts.CancelAfter(TimeSpan.FromSeconds(30));
         if (decisionStatus != null) decisionStatus.Text = "自动决策中…（模型可能需要几秒）";
-        _ = DecideAsync(next, room.Options, room.Required, lastDirective, plan.Describe(), chat.RecentExchange, autoCts.Token);
+        _ = DecideAsync(++autoRequest, next, room.Options, room.Required, lastDirective, plan.Describe(), chat.RecentExchange, autoCts.Token);
     }
 
-    private async Task DecideAsync(GameSnapshot snapshot, RoomOptionView[] options, int required, string directive, string runPlan, string playerContext, CancellationToken token)
+    private async Task DecideAsync(long number, GameSnapshot snapshot, RoomOptionView[] options, int required, string directive, string runPlan, string playerContext, CancellationToken token)
     {
+        void Deliver(Action action) => mainQueue.Enqueue(() =>
+        {
+            if (number == autoRequest && autoEnabled && !autoSuspended && !chat.Busy) action();
+        });
         var ids = options.Select(option => option.Id).ToArray();
         var skipVetoed = false;
         var duplicateVetoes = new HashSet<string>();
@@ -889,7 +1169,7 @@ internal sealed class CompanionPanel
                         if (!await AllowOverCapAsync(snapshot, cardName, token).ConfigureAwait(false))
                         {
                             GD.Print($"[SpireCompanion] reward_cap_skip deck={snapshot.Deck.Length} card={cardName}");
-                            mainQueue.Enqueue(() => ApplyAuto(snapshot, ["skip"], "牌组已达上限"));
+                            Deliver(() => ApplyAuto(snapshot, ["skip"], "牌组已达上限"));
                             return;
                         }
                     }
@@ -910,7 +1190,7 @@ internal sealed class CompanionPanel
                         if (remaining.Length > 0)
                             ranked = await CompleteMultiPick(snapshot, remaining, required - ranked.Length, ranked, token, runPlan).ConfigureAwait(false);
                     }
-                    mainQueue.Enqueue(() => ApplyAuto(snapshot, ranked, reason));
+                    Deliver(() => ApplyAuto(snapshot, ranked, reason));
                     return;
                 }
                 // One retry: a malformed reply is usually noise, not a broken config.
@@ -918,7 +1198,7 @@ internal sealed class CompanionPanel
             }
             catch (OperationCanceledException)
             {
-                mainQueue.Enqueue(() => StopAutoWith("自动决策超时，已停止自动操作。可以手动点，或重新开启。"));
+                Deliver(() => StopAutoWith("自动决策超时，已停止自动操作。可以手动点，或重新开启。"));
                 return;
             }
             catch (Exception error)
@@ -929,11 +1209,11 @@ internal sealed class CompanionPanel
                     continue;
                 }
                 GD.PushError($"[SpireCompanion] auto_failed error={error.Message}");
-                mainQueue.Enqueue(() => StopAutoWith($"自动决策失败：{error.Message}"));
+                Deliver(() => StopAutoWith($"自动决策失败：{error.Message}"));
                 return;
             }
         }
-        mainQueue.Enqueue(() => StopAutoWith("自动决策两次都没给出合法选项，已停止自动操作。"));
+        Deliver(() => StopAutoWith("自动决策两次都没给出合法选项，已停止自动操作。"));
     }
 
     private async Task<string[]> CompleteMultiPick(GameSnapshot snapshot, RoomOptionView[] remaining, int need,
@@ -986,6 +1266,7 @@ internal sealed class CompanionPanel
             GD.Print($"[SpireCompanion] reward_cap_gate deck={deck} card={cardName} id={id} reason={reason}");
             return id != "skip";
         }
+        catch (OperationCanceledException) { throw; }
         catch (Exception error)
         {
             // Never block the run on a failed gate: fall back to the model's original pick.
@@ -1021,7 +1302,7 @@ internal sealed class CompanionPanel
     private void ApplyAuto(GameSnapshot snapshot, string[] ids, string reason)
     {
         autoPending = "";
-        if (!autoEnabled) return;
+        if (!autoEnabled || autoSuspended || chat.Busy) return;
         var id = ids.Length > 0 ? ids[0] : null;
         autoPendingIds = ids.Length > 1 ? ids[1..] : [];
         if (id == null)
@@ -1359,8 +1640,9 @@ internal sealed class CompanionPanel
         });
     }
 
-    private void NoteDirective(string text)
+    private void NoteDirective(string text, bool immediate)
     {
+        if (immediate) { pinnedName = lastDirective = ""; return; }
         lastDirective = text.Length > 80 ? text[..80] : text;
         if (plan.UpdateFrom(text))
         {
@@ -1443,7 +1725,7 @@ internal sealed class CompanionPanel
             solverSuspended = false;
             autoToggle.Text = "局外自动操作：开";
             autoLabel.Text = "自动：开";
-            new WindowState(autoEnabled, solverAuto, voiceEnabled).Save(windowStatePath);
+            new WindowState(autoEnabled, solverAuto, voiceEnabled, voiceOutputEnabled).Save(windowStatePath);
             message = "快捷键 WW：已开启自动操作。";
             decisionStatus.Text = message;
             chat.Notify(message);
@@ -1536,7 +1818,7 @@ internal sealed class CompanionPanel
             AutoStep(next);
             ProactiveStep(next);
             SyncPlan(next);
-            stateLabel.Text = SolverBridge.Owned ? "求解器接管" : "只读建议";
+            stateLabel.Text = SolverBridge.Owned ? "求解器接管" : "指令待命";
             stateLabel.AddThemeColorOverride("font_color", SolverBridge.Owned ? UiStyle.AccentDeep : UiStyle.Good);
             status.Text = $"场景：{next.Scene} · {next.CombatTurn}\n角色：{next.Character} · HP {next.Hp}/{next.MaxHp} · 金币 {next.Gold}\n能量：{next.Energy?.ToString() ?? "—"} · 格挡：{next.Block}\n手牌：{string.Join("、", next.Cards.Select(c => $"{c.Name}({c.Cost})"))}\n敌人：{string.Join("、", next.Enemies.Select(e => $"{e.Name} {e.Hp}/{e.MaxHp}"))}\n牌组 {next.Deck.Length} · 遗物 {next.Relics.Length} · 药水 {next.Potions.Length}\n阶段：{(next.CanEndTurn ? "可操作" : next.BlockReason)}\n求解器：{solver.Description}\n{message}";
             solverStart.Disabled = !solver.Available || solver.FullAuto || solver.Deploying || SolverBridge.Owned || !SolverBridge.CanStart;

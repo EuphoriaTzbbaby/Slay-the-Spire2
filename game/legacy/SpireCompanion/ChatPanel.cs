@@ -4,7 +4,7 @@ using SpireCompanion.Core;
 
 namespace SpireCompanion;
 
-internal sealed class ChatPanel : IDisposable
+internal sealed partial class ChatPanel : IDisposable
 {
     private readonly ChatClient client = new();
     private readonly ChatConversation conversation;
@@ -23,10 +23,15 @@ internal sealed class ChatPanel : IDisposable
     private readonly ScrollContainer logScroll = new()
     {
         SizeFlagsVertical = Control.SizeFlags.ExpandFill, HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled,
-        CustomMinimumSize = new Vector2(0, 260)
+        CustomMinimumSize = new Vector2(0, 140)
     };
     private readonly VBoxContainer log = new() { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
     private readonly LineEdit question = new() { PlaceholderText = "问问搭子，或点击分析当前局面", MaxLength = 4000 };
+    private readonly Label voicePreview = new() { Visible = false, AutowrapMode = TextServer.AutowrapMode.WordSmart };
+    private readonly HBoxContainer voiceTurn = new() { Visible = false };
+    private readonly Label voiceTurnStatus = new() { AutowrapMode = TextServer.AutowrapMode.WordSmart, SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+    private readonly Button interruptSpeech = new() { Text = "打断并说话", Visible = false };
+    public event Action? InterruptSpeech;
     private readonly Button test = new() { Text = "测试连接" };
     private CancellationTokenSource? probe;
     private readonly Button send = new() { Text = "发送" };
@@ -40,6 +45,12 @@ internal sealed class ChatPanel : IDisposable
     private bool cancelRequested;
     private bool disposed;
     private int requestNumber;
+    private int runningRequestNumber;
+    private string runningQuestion = "";
+    private bool voiceInterrupted;
+    private RoomCommandSession? runningCommand;
+    public bool IsSubmittingVoice { get; private set; }
+    public bool IsCommandRequest => runningCommand != null;
     private ChatSettings settings = new();
 
     public ChatPanel(VBoxContainer chat, VBoxContainer settingsBody, Action<Action> onMain)
@@ -83,30 +94,43 @@ internal sealed class ChatPanel : IDisposable
 
         welcome = new VBoxContainer();
         welcome.AddThemeConstantOverride("separation", 8);
-        welcome.AddChild(Speech(
-            "我是奶龙，你的尖塔陪练。先随便聊聊，或者点「分析当前局面」，我看看这一手该打哪张牌。", 132));
+        welcome.AddChild(UiStyle.Hint("说句话或分析当前局面；QQ 开关语音。"));
         chat.AddChild(welcome);
 
         var transcriptCard = UiStyle.Card(chat, "对话");
         log.AddThemeConstantOverride("separation", 8);
         logScroll.AddChild(log);
         transcriptCard.AddChild(logScroll);
+        voicePreview.AddThemeColorOverride("font_color", UiStyle.Muted);
+        chat.AddChild(voicePreview);
+        voiceTurnStatus.AddThemeFontSizeOverride("font_size", 14);
+        voiceTurn.AddChild(voiceTurnStatus);
+        UiStyle.Size(interruptSpeech, 34, 108);
+        interruptSpeech.Pressed += () => InterruptSpeech?.Invoke();
+        voiceTurn.AddChild(interruptSpeech);
+        chat.AddChild(voiceTurn);
         chat.AddChild(question);
-        var buttons = new HBoxContainer();
+        var buttons = new HFlowContainer();
         buttons.AddThemeConstantOverride("separation", 8);
         send.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
         UiStyle.Primary(send);
         var clear = new Button { Text = "清空" };
         UiStyle.Secondary(advice); UiStyle.Ghost(cancel); UiStyle.Ghost(clear);
-        UiStyle.Size(send, 44); UiStyle.Size(advice, 44, 132); UiStyle.Size(cancel, 44, 108); UiStyle.Size(clear, 44, 76);
+        UiStyle.Size(send, 38, 76); UiStyle.Size(advice, 38, 132); UiStyle.Size(cancel, 38, 76); UiStyle.Size(clear, 38, 52);
         buttons.AddChild(send); buttons.AddChild(advice); buttons.AddChild(cancel); buttons.AddChild(clear);
         cancel.Visible = false;
         chat.AddChild(buttons);
-        chat.AddChild(UiStyle.Hint("只提供建议，不会自动出牌、购物或用药。回复可能产生模型服务费用。"));
+        question.TooltipText = "「帮我点击…」执行一次；问建议不会点击。回复可能产生模型费用。";
+        info.AddThemeFontSizeOverride("font_size", 14);
         chat.AddChild(info);
 
         send.Pressed += () => Begin(question.Text);
         question.TextSubmitted += Begin;
+        question.GuiInput += input =>
+        {
+            if (input is InputEventKey { Keycode: Key.Escape, Pressed: true, Echo: false })
+            { question.ReleaseFocus(); question.AcceptEvent(); }
+        };
         advice.Pressed += () => Begin("请根据当前局面给出最值得关注的建议，先说结论，再简短解释。如果缺少关键状态请说明。");
         cancel.Pressed += Cancel;
         clear.Pressed += () =>
@@ -179,6 +203,7 @@ internal sealed class ChatPanel : IDisposable
             var config = FromFields(); _ = config.RequestUri();
             probe = new CancellationTokenSource();
             int number = ++requestNumber;
+            runningRequestNumber = number;
             SetBusy(true); info.Text = "正在测试 API 连接和模型调用…";
             testInfo.Visible = true; testInfo.Text = "正在测试 API 连接和模型调用…";
             _ = ProbeAsync(number, config, key.Text, probe);
@@ -203,7 +228,7 @@ internal sealed class ChatPanel : IDisposable
         {
             onMain(() =>
             {
-                if (!disposed) { if (cancelRequested) info.Text = "本次请求已取消。"; SetBusy(false); }
+                if (!disposed && number == runningRequestNumber) { if (cancelRequested) info.Text = "本次请求已取消。"; SetBusy(false); }
                 if (ReferenceEquals(probe, request)) probe = null;
                 request.Dispose();
             });
@@ -254,14 +279,51 @@ internal sealed class ChatPanel : IDisposable
         { info.Text = "删除失败，请检查服务地址和本地档案权限。"; }
     }
     /// <summary>Entry point for text that did not come from the input box (voice input will use this).</summary>
-    public void SubmitExternal(string text)
+    public bool SubmitExternal(string text)
     {
-        if (disposed) return;
-        if (busy) { info.Text = "上一条还在回复，请稍候或先取消。"; return; }
+        if (disposed || profiles.Busy) return false;
+        if (busy) { info.Text = "上一条还在回复，请稍候或先取消。"; return false; }
         Begin(text);
+        return busy;
     }
 
     public bool Busy => busy;
+
+    public void ShowVoiceTurn(bool active, bool speaking, bool listening, bool stopping)
+    {
+        voiceTurn.Visible = active;
+        interruptSpeech.Visible = speaking || stopping;
+        interruptSpeech.Disabled = stopping;
+        voiceTurnStatus.Text = stopping ? "正在停止播报，请稍候…" : speaking ? "AI 正在播报，暂不收音。" : listening ? "可以说话；QQ 关闭语音。" : "语音未就绪，请查看设置中的状态。";
+    }
+
+    public void ShowVoicePreview(string? text)
+    {
+        voicePreview.Visible = text != null;
+        voicePreview.Text = text == null ? "" : text.Length == 0 ? "正在听，你可以继续说…"
+            : "正在听：" + (text.Length > 180 ? text[^180..] : text);
+    }
+
+    public string InterruptForVoice()
+    {
+        if (!busy || probe != null || voiceInterrupted || runningQuestion.Length == 0) return "";
+        voiceInterrupted = true;
+        var previous = runningCommand?.HasSubmitted == true ? "" : runningQuestion;
+        requestNumber++; // Includes a completed reply still waiting for the UI thread.
+        conversation.InterruptUnshownReply();
+        HideTyping();
+        info.Text = runningCommand?.HasSubmitted == true ? "之前的点击已提交，我继续听你的补充。" : "我在听，等你补充完一起回答。";
+        Interrupted?.Invoke();
+        return previous; // Never resubmit a question whose click already reached the game.
+    }
+
+    public bool SubmitVoice(string combinedQuestion, string newText)
+    {
+        if (disposed || profiles.Busy || busy) return false;
+        IsSubmittingVoice = true;
+        try { Begin(combinedQuestion, newText); return busy; }
+        finally { IsSubmittingVoice = false; }
+    }
 
     /// <summary>Tool calls run on a worker thread; marshal the read-only game query to the main thread.</summary>
     private string? ToolOnMain(string name, string argument)
@@ -284,7 +346,11 @@ internal sealed class ChatPanel : IDisposable
         return done.Wait(TimeSpan.FromSeconds(3)) ? result : null;
     }
 
-    private void Begin(string text)
+    public void SetTranscriptHeight(float height) => logScroll.CustomMinimumSize = new Vector2(0, height);
+
+    private void Begin(string text) => Begin(text, null);
+
+    private void Begin(string text, string? displayedText)
     {
         if (disposed || busy || profiles.Busy) return;
         text = text.Trim();
@@ -292,21 +358,29 @@ internal sealed class ChatPanel : IDisposable
         {
             if (text.Length == 0) { info.Text = "请输入消息。"; return; }
             var next = FromFields(); _ = next.RequestUri();
-            var snapshot = GameReader.Read();
+            var snapshot = GameReader.ReadCommandSnapshot();
             var apiKey = key.Text;
             int number = ++requestNumber;
-            SetBusy(true); info.Text = "搭子正在思考…"; question.Text = "";
-            Append("你", text);
+            runningRequestNumber = number;
+            runningQuestion = text;
+            voiceInterrupted = false;
+            SetBusy(true); info.Text = "搭子正在思考…";
+            if (displayedText == null) { question.Text = ""; question.ReleaseFocus(); }
+            Interrupted?.Invoke();
+            runningCommand = RoomCommand.CanOffer(snapshot) && RoomCommand.IsRequested(text) && GameReader.CanExecuteCommand()
+                ? new RoomCommandSession(snapshot, (command, record, token) => ExecuteRoomCommandAsync(number, command, record, token)) : null;
+            UserSaid?.Invoke(text);
+            if ((displayedText ?? text).Length > 0) Append("你", displayedText ?? text);
             ShowTyping();
-            var liveState = GameReader.QueryState("all");
-            GD.Print("[SpireCompanion] live_state_read");
+            var liveState = GameReader.QueryState("all", snapshot);
+            GD.Print($"[SpireCompanion] live_state_read kind={snapshot.Room?.Kind} bounded_advice={runningCommand == null && CurrentChoiceAdvice.Applies(snapshot, text)} options={string.Join("|", CurrentChoiceAdvice.Options(snapshot).Select(option => option.Name))}");
             info.Text = "已读取实时状态，正在请求模型…";
-            _ = CompleteAsync(number, next, apiKey, text, snapshot, liveState);
+            _ = CompleteAsync(number, next, apiKey, text, snapshot, liveState, runningCommand);
         }
         catch (ArgumentException error) { info.Text = error.Message; }
         catch (Exception) { info.Text = "当前状态暂不可读，请稍后再试。"; }
     }
-    private async Task CompleteAsync(int number, ChatSettings config, string apiKey, string text, GameSnapshot snapshot, string liveState)
+    private async Task CompleteAsync(int number, ChatSettings config, string apiKey, string text, GameSnapshot snapshot, string liveState, RoomCommandSession? actions)
     {
         try
         {
@@ -314,23 +388,35 @@ internal sealed class ChatPanel : IDisposable
             var screenChanged = lastScreenKey.Length > 0 && screenKey != lastScreenKey;
             lastScreenKey = screenKey;
             var reply = await conversation.AskAsync(config, apiKey, text, snapshot, PlanProvider?.Invoke() ?? "", screenChanged,
-                ToolOnMain, message => Godot.GD.Print($"[SpireCompanion] chat_tool {message}"), liveState).ConfigureAwait(false);
+                ToolOnMain, message => Godot.GD.Print($"[SpireCompanion] chat_tool {message}"), liveState, actions).ConfigureAwait(false);
             onMain(() =>
             {
                 if (disposed || number != requestNumber) return;
                 bool changed;
-                try { changed = GameReader.Read().Fingerprint != reply.Fingerprint; }
+                try { changed = !ReplyFreshness.Same(snapshot, GameReader.ReadCommandSnapshot()); }
                 catch { changed = true; }
                 var grounding = AnswerGrounding.Check(reply.Text, snapshot);
                 var blocked = reply.Text.StartsWith("（这条回答被拦截", StringComparison.Ordinal);
+                if (changed && actions?.HasSubmitted != true && CurrentChoiceAdvice.Applies(snapshot, text))
+                {
+                    conversation.InterruptUnshownReply(); // Remove the unseen stale suggestion, never an action receipt.
+                    Append("提示", "界面或选项已变化，旧建议已丢弃；请根据当前页面重新提问。");
+                    runningQuestion = "";
+                    info.Text = "旧建议未显示或播报，请重新分析当前页面。";
+                    GD.Print("[SpireCompanion] stale_choice_reply_discarded");
+                    return;
+                }
                 var body = reply.Text;
-                if (changed && !blocked) body = "（这条回答基于提问时的界面，当前界面已变化）\n" + body;
+                if (changed && !blocked && actions?.HasSubmitted != true) body = "（这条回答基于提问时的界面，当前界面已变化）\n" + body;
                 if (blocked)
                     GD.Print("[SpireCompanion] answer_blocked");
                 else if (grounding.Unknown.Length > 0)
                     body += $"\n\n（提示：以下名称不在当前界面：{string.Join("、", grounding.Unknown)}；可能是模型记忆，请以屏幕为准。）";
                 Append("搭子", body);
-                info.Text = changed ? "局面已变化：这条建议基于提问时的状态，可重新分析。" : "建议已返回，由你决定是否采用。";
+                runningQuestion = ""; // Already visible; a later supplement starts a new turn with this answer in history.
+                if (!blocked && (!changed || actions?.HasSubmitted == true)) ReplyReady?.Invoke(body);
+                info.Text = actions?.HasSubmitted == true ? "本条指令已处理，后续操作等待你的新指令。"
+                    : changed ? "局面已变化：这条建议基于提问时的状态，可重新分析。" : "建议已返回，由你决定是否采用。";
             });
         }
         catch (OperationCanceledException)
@@ -340,7 +426,7 @@ internal sealed class ChatPanel : IDisposable
         catch (Exception)
         { onMain(() => { if (!disposed && number == requestNumber) info.Text = "模型请求失败，请检查配置后重试。"; }); }
         finally
-        { onMain(() => { if (!disposed) { if (cancelRequested) info.Text = "本次回复已取消。"; HideTyping(); SetBusy(false); } }); }
+        { onMain(() => { if (!disposed && number == runningRequestNumber) { if (cancelRequested) info.Text = actions?.HasSubmitted == true ? "已停止后续操作，已提交的点击不会撤销。" : "本次回复已取消。"; HideTyping(); SetBusy(false); runningQuestion = ""; runningCommand = null; } }); }
     }
     /// <summary>One-shot structured choice for auto mode; never touches the visible conversation.</summary>
     /// <summary>Last question and answer, used as planner context for auto decisions.</summary>
@@ -374,6 +460,9 @@ internal sealed class ChatPanel : IDisposable
     /// <summary>Raised with the player's text, so auto decisions can honour explicit instructions.</summary>
     public event Action<string>? UserSaid;
 
+    /// <summary>Successful visible replies share the same optional TTS output path.</summary>
+    public event Action<string>? ReplyReady;
+
     public (ChatSettings Settings, string ApiKey) RequestContext => (settings, key.Text);
 
     public Task<string> CommentAsync(ChatSettings config, string apiKey, GameSnapshot snapshot, string occasion, CancellationToken token) =>
@@ -388,7 +477,7 @@ internal sealed class ChatPanel : IDisposable
         if (!busy) return;
         cancelRequested = true;
         requestNumber++; // Suppress a reply already queued for the next game frame as well.
-        conversation.Cancel(); probe?.Cancel(); info.Text = "正在取消请求…";
+        conversation.Cancel(); probe?.Cancel(); info.Text = runningCommand?.HasSubmitted == true ? "正在停止后续操作，已提交的点击不会撤销。" : "正在取消请求…";
     }
     private void SetBusy(bool value)
     {

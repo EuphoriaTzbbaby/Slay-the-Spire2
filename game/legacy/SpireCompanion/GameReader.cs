@@ -40,7 +40,7 @@ using MegaCrit.Sts2.Core.Runs;
 
 namespace SpireCompanion;
 
-internal static class GameReader
+internal static partial class GameReader
 {
     private static readonly string[] ConflictingControllers = ["SpireBuddy", "STS2AIAgent", "CombatSolver"];
 
@@ -118,7 +118,7 @@ internal static class GameReader
             var options = RoomOptions.MergeDuplicates(cards.Select((card, index) => new RoomOptionView(
                 index.ToString(), Text(card.Title),
                 $"费用 {(card.EnergyCost.CostsX ? "X" : card.EnergyCost.GetAmountToSpend().ToString())}" +
-                (card.IsUpgraded ? " · 已升级" : "") + "：" + Shorten(CardText(card), 100), false)).ToArray());
+                (card.IsUpgraded ? " · 已升级" : "") + "：" + CardText(card), false)).ToArray());
             return new RoomView("Select", StripTags(prompt), "选中后需要确认", options)
                 { Id = ScreenId(selectScreen), Required = ScreenPrompt.RequiredCards(StripTags(prompt)) };
         }
@@ -165,7 +165,7 @@ internal static class GameReader
                     return new RoomOptionView(index.ToString(), title,
                         $"费用 {(card.EnergyCost.CostsX ? "X" : card.EnergyCost.GetAmountToSpend().ToString())}" +
                         (card.IsUpgraded ? " · 已升级" : "") +
-                        (owned > 0 ? $" · 牌组已有 {owned} 张" : "") + "：" + Shorten(CardText(card), 100), false);
+                        (owned > 0 ? $" · 牌组已有 {owned} 张" : "") + "：" + CardText(card), false);
                 }).ToList();
                 // The skip button is a real, clickable action; without it the model can only ever add a card.
                 if (CanSkipReward()) rewardOptions.Add(new RoomOptionView("skip", "跳过这张奖励", "不加入牌组，继续前进", false));
@@ -194,7 +194,7 @@ internal static class GameReader
                             return new RoomOptionView(
                                 index.ToString(),
                                 relic != null ? Text(relic.Title) : Text(option.Title),
-                                (relic != null ? Text(relic.DynamicDescription) : Text(option.Description)) +
+                                GameText.OptionDescription(Text(option.Description), relic != null ? Text(relic.DynamicDescription) : "") +
                                 (option.IsProceed ? "（离开）" : ""),
                                 option.IsLocked);
                         }).ToArray();
@@ -406,8 +406,7 @@ internal static class GameReader
         new("proceed", "离开 / 继续前进", available ? "不在这里继续操作" : "当前还不能离开", !available);
 
     /// <summary>LocString text can carry BBCode; the model should read plain prose.</summary>
-    private static string Plain(string value) => System.Text.RegularExpressions.Regex.Replace(
-        System.Text.RegularExpressions.Regex.Replace(value, "<[^>]+>", ""), "\\[(?:/|lb|rb)[^\\]]*\\]|\\[[a-z]+[^\\]]*\\]", "");
+    private static string Plain(string value) => GameText.Plain(value);
 
     private static string Shorten(string value, int limit) => value.Length <= limit ? value : value[..limit] + "…";
 
@@ -610,9 +609,9 @@ internal static class GameReader
     }
 
     /// <summary>Read-only live state slices for the chat tools.</summary>
-    public static string QueryState(string scope)
+    public static string QueryState(string scope, GameSnapshot? captured = null)
     {
-        var snapshot = Read();
+        var snapshot = captured ?? ReadCommandSnapshot();
         var text = (scope ?? "screen").Trim().ToLowerInvariant() switch
         {
             "hand" => "手牌：" + (snapshot.Cards.Length == 0 ? "无" : string.Join(" | ", snapshot.Cards.Select(card => $"{card.Name}({card.Cost})：{Shorten(card.Text, 100)}"))),
@@ -724,11 +723,11 @@ internal static class GameReader
     /// <summary>CardModel.Description is a template; the pile-aware call renders the real numbers.</summary>
     private static string CardText(CardModel card)
     {
-        try { return Shorten(Plain(card.GetDescriptionForPile(PileType.Hand)).Replace("\n", " "), 140); }
+        try { return Plain(card.GetDescriptionForPile(PileType.Hand)).Replace("\n", " "); }
         catch (Exception error)
         {
             Godot.GD.PushWarning($"[SpireCompanion] card_text: {error.Message}");
-            try { return Shorten(Plain(Text(card.Description)).Replace("\n", " "), 140); }
+            try { return Plain(Text(card.Description)).Replace("\n", " "); }
             catch { return ""; }
         }
     }

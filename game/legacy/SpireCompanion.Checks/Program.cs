@@ -1,5 +1,17 @@
 using SpireCompanion.Core;
 
+if (args.Length > 0 && args[0] is "--voice-host-fixture" or "--voice-host-wait-fixture" or "--voice-host-denied-fixture")
+{
+    await VoiceServiceHostChecks.FixtureAsync(args);
+    return;
+}
+
+if (args is ["--voice-client-check", var voicePort, var voiceToken])
+{
+    await VoiceChecks.WireAsync(int.Parse(voicePort), voiceToken);
+    return;
+}
+
 if (args is ["--inspect-mod", var modPath])
 {
     ModDependencyCheck.Run(modPath);
@@ -102,7 +114,15 @@ Check("Snapshot fingerprint excludes itself and detects combat changes", () => {
     Require(state.Fingerprint!=(state with {Enemies=[new EnemyView(0,"enemy","敌人",10,20,0)]}).Fingerprint);
 });
 passed += ChatChecks.RunAsync().GetAwaiter().GetResult();
+passed += await ConversationFocusChecks.RunAsync();
+passed += await CommandChecks.RunAsync();
+passed += await EventAdviceChecks.RunAsync();
 passed += VaultChecks.Run();
+passed += VoiceChecks.Preferences();
+passed += VoiceChecks.PendingInputs();
+passed += await VoiceServiceHostChecks.RunAsync();
+passed += await VoiceTurnChecks.RunAsync();
+passed += ShortcutChecks.Run();
 Console.WriteLine($"{passed} checks passed. No game process or saves accessed.");
 
 public static class UnsupportedSolver { }

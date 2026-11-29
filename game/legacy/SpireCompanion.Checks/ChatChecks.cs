@@ -24,7 +24,8 @@ internal static class ChatChecks
                 using var json = JsonDocument.Parse(text);
                 Require(json.RootElement.GetProperty("model").GetString() == "test-model");
                 var messages = json.RootElement.GetProperty("messages");
-                var user = JsonDocument.Parse(messages[messages.GetArrayLength()-1].GetProperty("content").GetString()!);
+                Require(messages[messages.GetArrayLength()-1].GetProperty("content").GetString() == "怎么打");
+                using var user = JsonDocument.Parse(messages[messages.GetArrayLength()-2].GetProperty("content").GetString()!);
                 Require(user.RootElement.GetProperty("snapshot").GetProperty("state").GetProperty("Hp").GetInt32() == 60);
                 Require(user.RootElement.GetProperty("snapshot").GetProperty("fingerprint").GetString() == snapshot.Fingerprint);
                 return Reply();
@@ -38,9 +39,10 @@ internal static class ChatChecks
                 var body = await request.Content!.ReadAsStringAsync(token);
                 using var json = JsonDocument.Parse(body);
                 var messages = json.RootElement.GetProperty("messages");
-                using var context = JsonDocument.Parse(messages[messages.GetArrayLength()-1].GetProperty("content").GetString()!);
+                using var context = JsonDocument.Parse(messages[messages.GetArrayLength()-2].GetProperty("content").GetString()!);
                 Require(context.RootElement.GetProperty("snapshot").GetProperty("state").GetProperty("Scene").GetString() == "连接测试");
-                Require(messages.GetArrayLength() == 2);
+                Require(messages.GetArrayLength() == 3);
+                Require(messages[messages.GetArrayLength()-1].GetProperty("content").GetString() == "这是连接测试。请仅回复：连接成功。");
                 return Reply();
             }));
             Require(!string.IsNullOrWhiteSpace(await client.TestAsync(settings, "", default)));
@@ -214,7 +216,7 @@ internal static class ChatChecks
             Require(system.Contains("不超过 30 个字"));
             return;
         });
-        await Check("Answers naming cards outside the screen are blocked, not stored", async () =>
+        await Check("Invalid card recommendations return canonical options without invented cards", async () =>
         {
             using var client = new ChatClient(new Handler((request, token) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
             {
@@ -227,7 +229,7 @@ internal static class ChatChecks
                 Room = new RoomView("Reward", "选择一张牌", "", [new RoomOptionView("0", "重锤", "费用 3", false)])
             };
             var reply = await conversation.AskAsync(settings, "k", "选哪个", snapshot);
-            Require(reply.Text.Contains("被拦截"));
+            Require(reply.Text.Contains("未通过选项校验") && reply.Text.Contains("重锤"));
             Require(!reply.Text.Contains("选「余烬」更好"));
             return;
         });
@@ -241,7 +243,9 @@ internal static class ChatChecks
                 var body = await request.Content!.ReadAsStringAsync(token);
                 if (requests == 1)
                 {
-                    Require(body.Contains("\"tool_choice\"") && body.Contains("query_state"));
+                    using var initial = JsonDocument.Parse(body);
+                    Require(initial.RootElement.GetProperty("tool_choice").GetString() == "auto");
+                    Require(body.Contains("query_state"));
                 }
                 if (requests == 1)
                 {

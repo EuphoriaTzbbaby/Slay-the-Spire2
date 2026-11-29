@@ -40,23 +40,28 @@ git submodule update --init --recursive
 
 ## 当前状态
 
-已有三个上游项目；C# 主工程位于 game/legacy/，已完成状态面板、手动结束回合、暂停控制、状态导出、CombatSolver 接管桥接和在线模型文字聊天代码；编译及独立控制检查通过，真实战斗集成尚待验收。自动托管、语音服务和多人 CombatSolver 适配尚待实现。
+已有三个上游项目；正式 C# 工程位于 game/legacy/，具备状态快照、模型聊天、局外自动操作及 CombatSolver 桥接。策略优化由另外两位同学推进，游戏负责人集中处理集成、交互、发布与语音联调。具体游戏实测进度见下方进度文档。
+
+语音基本调试版已加入三种交流模式：**文字→文字、语音→文字、语音→语音（保留文字）**，当前 AI 默认文字回复。QQ 会在后台按需启动语音服务并持续监听，再按 QQ 关闭收音；每句停顿后自动接收下一句，日常不需要终端。开发机首次 `python3 scripts/voice_dev.py setup` 后重新安装 Mod，自动配置本机入口；面向玩家的包须附带同平台语音运行时及模型，Windows 包通过 `package_release.py --voice-runtime` 纳入。现有纯文字包不具备独立语音组件。Windows 音频与完整玩家安装包仍待实机验收，详见 [voice/README.md](voice/README.md)。多人适配仍属后续工作。
+
+当前语音工作只优先验收**玩家发声检测 → 中文转文字 → AI 文字回复**，TTS 不阻塞输入。语音组需交付的工作、接口兼容与验收边界见[语音组对接清单](docs/语音模块-接口与参数分析.md)。
 
 ## 验证
 
 ```bash
 python scripts/check_repository.py
 python scripts/game_dev.py check
+python scripts/voice_dev.py check
 ```
 
-检查需要 Python 3.11+，控制检查另需 .NET 9 SDK；不启动游戏或采集麦克风。构建和安装主 Mod 见 [主工程说明](game/legacy/README.md)。主工程编译需要本机游戏程序集。
+检查需要 Python 3.11+，控制检查另需 .NET 9 SDK；语音检查需先安装语音环境，不启动游戏或采集麦克风。构建和安装主 Mod 见 [主工程说明](game/legacy/README.md)。主工程编译需要本机游戏程序集。开发与 GitHub 提交约定见 [AGENTS.md](AGENTS.md)。
 
 ## 文档
 
 - [项目环境与资源](docs/项目环境与资源.md)：已有云服务器和 MySQL，后续接入云端登录与同步。
 - [API Key 本地加密与账户档案](docs/APIKey本地加密存储与账户档案.md)：跨平台文件、解锁密码和本机自动解锁。
 
-- [项目分工（暂定）](docs/项目分工.md)：马同学、胡同学负责语音，其余三人负责游戏。
+- [项目分工](docs/项目分工.md)：马同学、胡同学负责语音；游戏负责人负责集成与交互，另外两位同学负责策略优化。
 
 - [单人版需求](docs/AI陪玩搭子-简版需求分析.md)
 - [单人版游戏模块开发规划](docs/单人版游戏模块开发规划.md)：复用方案、模块职责、开发阶段与验收安排。
