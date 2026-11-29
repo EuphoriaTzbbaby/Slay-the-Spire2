@@ -24,7 +24,6 @@ internal static partial class GameReader
         var snapshot = Read();
         if (snapshot.Room is not { } room) return AddUiTargets(snapshot);
         var options = room.Options.ToList();
-        if (room.Kind == "Reward" && CanSkipReward()) options.Add(new("skip", "跳过卡牌奖励", "不拿牌，继续", false));
         if (room.Kind == "Select" && NOverlayStack.Instance?.Peek() is NCardGridSelectionScreen screen)
         {
             var selected = SelectedCards(screen);
