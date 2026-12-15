@@ -9,6 +9,8 @@ class AudioEvent:
     kind: str
     text: str = ""
     reason: str = ""
+    pcm: bytes = b""
+    sample_rate: int = 0
 
 
 class UtteranceDecoder:
@@ -26,6 +28,7 @@ class UtteranceDecoder:
         self.preroll = deque(maxlen=15)  # Keep 300 ms so speech detection does not clip the first syllable.
         self.votes = deque(maxlen=8)
         self.parts = []
+        self.pcm = bytearray()
         self.quiet = self.duration = self.last_preview_at = 0.0
         self.last_preview = ""
 
@@ -56,10 +59,12 @@ class UtteranceDecoder:
                 events.append(AudioEvent('started'))
                 for buffered in self.preroll:
                     self._decode(buffered)
+                    self.pcm.extend(buffered)
                 self.duration = len(self.preroll) * self.FRAME_SECONDS
                 self.preroll.clear()
             else:
                 self._decode(frame)
+                self.pcm.extend(frame)
                 self.duration += self.FRAME_SECONDS
                 self.quiet = 0.0 if voiced else self.quiet + self.FRAME_SECONDS
             if self.duration - self.last_preview_at >= .2:
@@ -73,7 +78,8 @@ class UtteranceDecoder:
                 final = json.loads(self.recognizer.FinalResult()).get('text', '').strip()
                 text = ' '.join([*self.parts, final]).strip()
                 reason = 'max_duration' if self.duration + 1e-6 >= self.max_seconds else 'silence'
-                events.append(AudioEvent('final', text, reason) if text else AudioEvent('cancelled', reason='no_text'))
+                captured = bytes(self.pcm)
+                events.append(AudioEvent('final', text, reason, captured, self.sample_rate) if text else AudioEvent('cancelled', reason='no_text'))
                 self.recognizer.Reset()
                 self._clear_turn()
         return events

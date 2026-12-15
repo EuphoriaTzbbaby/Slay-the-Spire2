@@ -1,9 +1,12 @@
 import asyncio
+import base64
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
 import struct
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
@@ -15,7 +18,9 @@ from spire_voice.xiaomianhua import (
     XiaomianhuaSpeech,
     XiaomianhuaUnavailableError,
     derive_endpoints,
+    resample_to_16k,
     split_sentences,
+    transcribe_pcm,
 )
 from websockets.asyncio.server import serve
 
@@ -57,6 +62,48 @@ class XiaomianhuaHelperTests(unittest.TestCase):
         self.assertTrue(len(parts) >= 3)
         self.assertTrue(all(len(part) <= 16 for part in parts))
         self.assertEqual("".join(parts), text)
+
+    def test_resample_to_16k(self):
+        pcm16 = struct.pack("<4h", 100, 200, 300, 400)
+        self.assertEqual(resample_to_16k(pcm16, 16000), pcm16)
+        pcm48 = struct.pack("<6h", 100, 100, 100, 400, 400, 400)
+        self.assertEqual(struct.unpack("<2h", resample_to_16k(pcm48, 48000)), (100, 400))
+        pcm8 = struct.pack("<2h", 100, 300)
+        self.assertEqual(struct.unpack("<4h", resample_to_16k(pcm8, 8000)), (100, 200, 300, 300))
+
+    def test_transcribe_pcm_sends_hotwords_and_returns_refined_text(self):
+        captured = {}
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                captured["body"] = self.rfile.read(length)
+                captured["hotwords"] = self.headers.get("X-Hotwords")
+                payload = json.dumps({"text": "这三张抓哪张比较好", "asr_ms": 95}, ensure_ascii=False).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+            def log_message(self, format, *args):
+                pass
+
+        httpd = HTTPServer(("127.0.0.1", 0), Handler)
+        port = httpd.server_address[1]
+        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+        thread.start()
+        try:
+            pcm = struct.pack("<8h", *([1000] * 8))
+            result = transcribe_pcm(pcm, 16000, f"http://127.0.0.1:{port}/api/asr")
+            self.assertEqual(result, "这三张抓哪张比较好")
+            self.assertEqual(captured["body"], pcm)
+            decoded = json.loads(base64.b64decode(captured["hotwords"]).decode("utf-8"))
+            self.assertTrue(any(entry["word"] == "抓哪张" for entry in decoded))
+            self.assertIsNone(transcribe_pcm(pcm, 16000, "http://127.0.0.1:1/api/asr", timeout=0.2))
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
 
 
 class XiaomianhuaSpeechTests(unittest.IsolatedAsyncioTestCase):
@@ -236,6 +283,36 @@ class XiaomianhuaSpeechTests(unittest.IsolatedAsyncioTestCase):
                 host.stop()
             self.assertTrue(proc.terminated)
             self.assertFalse(host.is_running_owned())
+
+    async def test_warmup_preconnects_ws_in_background(self):
+        ready_sent = asyncio.Event()
+
+        async def handler(ws):
+            await ws.send(json.dumps({"type": "ready", "voice": "xiaomianhua"}))
+            ready_sent.set()
+            try:
+                async for _ in ws:
+                    pass
+            except Exception:
+                pass
+
+        server = await serve(handler, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        speaker = XiaomianhuaSpeech(
+            f"ws://127.0.0.1:{port}/ws/call",
+            ready_timeout=3,
+            health_probe=lambda _url: True,
+            player_factory=FakePlayer,
+        )
+        try:
+            await speaker.warmup()
+            await asyncio.wait_for(ready_sent.wait(), timeout=3)
+            await asyncio.sleep(0.05)
+            self.assertTrue(speaker.connected)
+        finally:
+            await speaker.close()
+            server.close()
+            await server.wait_closed()
 
     async def test_auto_speech_does_not_fallback_on_cancel(self):
         primary = AsyncMock()

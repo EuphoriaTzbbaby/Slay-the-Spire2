@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import os
 import re
@@ -10,6 +11,7 @@ import subprocess
 import sys
 import urllib.error
 import urllib.request
+from array import array
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -20,6 +22,83 @@ PCM_SAMPLE_RATE = 24000
 PCM_CHANNELS = 1
 MAX_SEGMENT_CHARS = 60
 _TURN_MASK = 0xFFFFFFFF
+
+
+STS2_HOTWORDS = [
+    {"word": "铁甲战士", "aliases": ["铁甲战神", "铁甲"]},
+    {"word": "静默猎手", "aliases": ["沉默猎手", "静默"]},
+    {"word": "故障机器人", "aliases": ["故障机器", "机器人"]},
+    {"word": "储君", "aliases": ["除军", "出君"]},
+    {"word": "亡灵契约师", "aliases": ["亡灵契约"]},
+    {"word": "愚者", "aliases": ["鱼者", "余者"]},
+    {"word": "涅奥", "aliases": ["捏奥", "聂奥", "你奥"]},
+    {"word": "羽翼之靴", "aliases": ["雨翼之靴", "羽翼之鞋"]},
+    {"word": "抓哪张", "aliases": ["抓那张", "拿哪张", "选哪张"]},
+    {"word": "删牌", "aliases": ["山牌", "三牌"]},
+    {"word": "遗物", "aliases": ["义务", "衣物", "异物"]},
+    {"word": "药水", "aliases": ["要水", "药睡"]},
+    {"word": "篝火", "aliases": ["狗火", "勾火"]},
+    {"word": "精英", "aliases": ["金英", "京英"]},
+    {"word": "到你了", "aliases": ["倒你了", "道你了"]},
+    {"word": "你来打", "aliases": ["你来大"]},
+    {"word": "跳过", "aliases": ["条过", "调过"]},
+    {"word": "只说答案", "aliases": ["自说答案"]},
+    {"word": "奶龙", "aliases": ["乃龙", "耐龙"]},
+    {"word": "小棉花", "aliases": ["小绵花", "小棉华"]},
+]
+
+
+def resample_to_16k(pcm: bytes, sample_rate: int) -> bytes:
+    """Convert mono s16le PCM from 8/16/32/48 kHz to 16 kHz without external dependencies."""
+    if not pcm or sample_rate == 16000:
+        return pcm
+    samples = array("h")
+    samples.frombytes(pcm[:len(pcm) - (len(pcm) % 2)])
+    if not samples:
+        return b""
+    if sample_rate in (32000, 48000):
+        step = sample_rate // 16000
+        out = array("h", (sum(samples[i:i + step]) // step for i in range(0, len(samples) - step + 1, step)))
+        return out.tobytes()
+    if sample_rate == 8000:
+        out = array("h")
+        for i in range(len(samples) - 1):
+            a, b = samples[i], samples[i + 1]
+            out.append(a)
+            out.append((a + b) // 2)
+        out.append(samples[-1])
+        out.append(samples[-1])
+        return out.tobytes()
+    return pcm
+
+
+def transcribe_pcm(
+    pcm: bytes,
+    sample_rate: int,
+    asr_url: str,
+    *,
+    hotwords: list[dict] | None = STS2_HOTWORDS,
+    timeout: float = 4.0,
+) -> str | None:
+    """Refine a completed utterance with local Paraformer /api/asr; returns None on any failure."""
+    pcm16k = resample_to_16k(pcm, sample_rate)
+    if not pcm16k:
+        return None
+    headers = {"Content-Type": "application/octet-stream", "Accept": "application/json"}
+    if hotwords:
+        encoded = base64.b64encode(json.dumps(hotwords, ensure_ascii=False).encode("utf-8")).decode("ascii")
+        headers["X-Hotwords"] = encoded
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    request = urllib.request.Request(asr_url, data=pcm16k, headers=headers, method="POST")
+    try:
+        with opener.open(request, timeout=timeout) as response:
+            if response.status != 200:
+                return None
+            data = json.loads(response.read().decode("utf-8"))
+        text = data.get("text")
+        return text.strip() if isinstance(text, str) and text.strip() else None
+    except (OSError, ValueError, urllib.error.URLError):
+        return None
 
 
 def derive_endpoints(ws_url: str) -> tuple[str, str]:
@@ -239,6 +318,7 @@ class XiaomianhuaSpeech:
     ):
         self.ws_url = ws_url
         self.origin, self.health_url = derive_endpoints(ws_url)
+        self.asr_url = f"{self.origin}/api/asr"
         self.ready_timeout = ready_timeout
         self.segment_timeout = segment_timeout
         self.open_timeout = open_timeout
@@ -252,10 +332,32 @@ class XiaomianhuaSpeech:
         self._ws = None
         self._turn = 0
         self._lock = asyncio.Lock()
+        self._warmup_task: asyncio.Task | None = None
+
+    async def _warmup_connection(self) -> None:
+        try:
+            if self.host is not None:
+                await asyncio.to_thread(self.host.start_background)
+                ready = await self.host.wait_until_ready(self.startup_timeout)
+                if not ready:
+                    return
+            elif not await asyncio.to_thread(self._health_probe, self.health_url):
+                return
+            async with self._lock:
+                await self._ensure_connected()
+            print("[voice] 小棉花流式语音已预热就绪。", flush=True)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            pass
 
     async def warmup(self) -> None:
+        if self.connected:
+            return
         if self.host is not None:
             await asyncio.to_thread(self.host.start_background)
+        if self._warmup_task is None or self._warmup_task.done():
+            self._warmup_task = asyncio.create_task(self._warmup_connection())
 
     @property
     def connected(self) -> bool:
@@ -276,6 +378,10 @@ class XiaomianhuaSpeech:
                 pass
 
     async def close(self) -> None:
+        task, self._warmup_task = self._warmup_task, None
+        if task is not None and not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
         async with self._lock:
             await self._close_socket()
         if self.host is not None:

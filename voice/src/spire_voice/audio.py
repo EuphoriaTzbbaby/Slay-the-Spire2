@@ -46,7 +46,7 @@ def system_audio_status() -> dict:
 class Microphone:
     """Bounded PCM queue; model decoding runs off the WebSocket event loop."""
 
-    def __init__(self, model_path: Path, device: int | str | None = None, diagnostics=False):
+    def __init__(self, model_path: Path, device: int | str | None = None, diagnostics=False, refiner=None):
         self.model_path = model_path
         self.device = device
         self.model = None
@@ -59,6 +59,7 @@ class Microphone:
         self.reset_requested = threading.Event()
         self.muted = threading.Event()
         self.diagnostics = diagnostics
+        self.refiner = refiner
         self.sample_rate = 0
         self.samples_seen = 0
         self.peak = 0
@@ -173,8 +174,20 @@ class Microphone:
                 return AudioEvent('cancelled', reason='audio_reset')
             self.events.extend(self.decoder.feed(chunk))
             if self.events:
-                return self.events.popleft()
+                event = self.events.popleft()
+                return self._refine_event(event)
         return None
+
+    def _refine_event(self, event: AudioEvent) -> AudioEvent:
+        if event.kind != "final" or self.refiner is None or not event.pcm:
+            return event
+        try:
+            refined = self.refiner(event.pcm, event.sample_rate or self.sample_rate)
+            if isinstance(refined, str) and refined.strip():
+                return AudioEvent(event.kind, refined.strip(), event.reason, event.pcm, event.sample_rate)
+        except Exception:
+            pass
+        return event
 
     def next_result(self) -> str | None:
         event = self.next_event()

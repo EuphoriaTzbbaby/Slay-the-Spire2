@@ -10,7 +10,7 @@ from pathlib import Path
 
 from .audio import Microphone, SystemSpeech, system_audio_status
 from .common import default_token_file
-from .xiaomianhua import AutoSpeech, DEFAULT_XIAOMIANHUA_URL, XiaomianhuaSpeech
+from .xiaomianhua import AutoSpeech, DEFAULT_XIAOMIANHUA_URL, XiaomianhuaSpeech, derive_endpoints, transcribe_pcm
 
 ROOT = Path(__file__).resolve().parents[2]
 MODEL_NAME = "vosk-model-small-cn-0.22"
@@ -87,7 +87,12 @@ async def run(args):
     device = args.input_device
     if device is not None and device.isdecimal():
         device = int(device)
-    microphone = Microphone(args.model, device, diagnostics=args.test_mic)
+    refiner = None
+    if tts_backend != "system":
+        origin, _ = derive_endpoints(xiaomianhua_url)
+        asr_url = f"{origin}/api/asr"
+        refiner = lambda pcm, rate: transcribe_pcm(pcm, rate, asr_url)
+    microphone = Microphone(args.model, device, diagnostics=args.test_mic, refiner=refiner)
     print(f"[voice] 加载本地中文模型：{args.model}", flush=True)
     await asyncio.to_thread(microphone.load)
     if parent_closed.is_set():
