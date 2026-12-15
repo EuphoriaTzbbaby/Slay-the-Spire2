@@ -129,6 +129,10 @@ Check("AdvisorContract reads SpireNet recommendations, toggles AutoPlay, and ste
     var snap = new GameSnapshot("CombatRoom", "铁甲战士", 70, 80, 100, ["打击"], "1:Player", true, "") { Advisor = rec };
     var brief = SnapshotBrief.Describe(snap);
     Require(brief.Contains("SpireNet 策略参考") && brief.Contains("胜率 87.6%") && brief.Contains("1.打出 打击(70.0%)"));
+    var rewardOpts = new[] { new RoomOptionView("0", "污秽攻击", "造成4点伤害3次", false), new RoomOptionView("2", "眼部攻击", "造成3点伤害，给予1层虚弱", false) };
+    var rewardAdvisor = new AdvisorRecommendation(0.921, 1.08, null, [new AdvisorActionView("选牌 眼部攻击", 1.0)]);
+    var rendered = CurrentChoiceAdvice.Render(rewardOpts, """{"id":"2","reason":"0费伤害还能挂虚弱，前期过渡极稳"}""", false, rewardAdvisor);
+    Require(rendered.Contains("眼部攻击") && rendered.Contains("SpireNet 推荐 100.0%") && rendered.Contains("当前胜率 92.1%") && rendered.Contains("0费伤害还能挂虚弱"));
 });
 passed += ChatChecks.RunAsync().GetAwaiter().GetResult();
 passed += await ConversationFocusChecks.RunAsync();

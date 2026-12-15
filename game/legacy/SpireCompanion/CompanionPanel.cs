@@ -62,6 +62,7 @@ internal sealed class CompanionPanel
     private bool solverAuto;
     private bool solverSuspended;
     private bool voiceEnabled;
+    private bool voiceInputEnabled;
     private bool voiceOutputEnabled;
     private bool stoppingSpeech;
     private OptionButton interactionMode = null!;
@@ -217,6 +218,7 @@ internal sealed class CompanionPanel
         interactionMode.AddItem("文字 → 文字");
         interactionMode.AddItem("语音 → 文字");
         interactionMode.AddItem("语音 → 语音（保留文字）");
+        interactionMode.AddItem("文字 → 语音（不开麦克风）");
         interactionMode.Select(!voiceEnabled ? 0 : voiceOutputEnabled ? 2 : 1);
         interactionMode.ItemSelected += SetInteractionMode;
         UiStyle.Size(interactionMode, 42);
@@ -240,7 +242,8 @@ internal sealed class CompanionPanel
         voice.Connected += session => QueueVoice(session, () =>
         {
             ClearVoiceTurns();
-            if (voiceChatActive) PrepareVoiceInput(session);
+            if (voiceChatActive && voiceInputEnabled) PrepareVoiceInput(session);
+            else if (voiceOutputEnabled && !voiceInputEnabled) voiceStatus.Text = "语音播报已就绪（未开麦克风），打字提问将自动朗读。";
             else voiceStatus.Text = "语音服务已连接，QQ 开启持续聊天。";
         });
         voice.InputStarted += (session, id) => QueueVoice(session, () =>
@@ -274,7 +277,7 @@ internal sealed class CompanionPanel
             if (voiceEnabled && voice.IsConnected) _ = voice.StopSpeechAsync();
             SuspendAuto("你在和搭子讨论，自动操作已暂停；点「恢复自动执行」继续。");
         };
-        chat.ReplyReady += text => { if (voiceChatActive && voiceEnabled && voiceOutputEnabled) _ = voice.SpeakAsync(text, voiceGroup); };
+        chat.ReplyReady += text => { if (voiceEnabled && voiceOutputEnabled && (voiceChatActive || !voiceInputEnabled)) _ = voice.SpeakAsync(text, voiceGroup); };
         chat.UserSaid += text =>
         {
             if (!chat.IsSubmittingVoice) { voiceInputs.Clear(); interruptedVoiceQuestion = ""; }
@@ -746,7 +749,8 @@ internal sealed class CompanionPanel
     {
         var wasEnabled = voiceEnabled;
         voiceEnabled = index > 0;
-        voiceOutputEnabled = index == 2;
+        voiceInputEnabled = index is 1 or 2;
+        voiceOutputEnabled = index is 2 or 3;
         voiceStopSpeech.Disabled = voiceTest.Disabled = !voiceEnabled;
         new WindowState(autoEnabled, solverAuto, voiceEnabled, voiceOutputEnabled).Save(windowStatePath);
         if (!voiceEnabled)
@@ -756,6 +760,14 @@ internal sealed class CompanionPanel
             voiceStartingSession = "";
             voice.Stop();
             voiceStatus.Text = "语音聊天已关闭，QQ 开启。";
+        }
+        else if (!voiceInputEnabled)
+        {
+            voiceChatActive = false;
+            ClearVoiceTurns();
+            if (!wasEnabled || !voice.IsConnected) StartVoice();
+            else _ = voice.StopListeningAsync();
+            voiceStatus.Text = voice.IsConnected ? "语音播报已就绪（未开麦克风），打字提问将自动朗读。" : "正在连接语音播报服务（不开麦克风）…";
         }
         else if (!wasEnabled && voiceChatActive) StartVoice();
         else if (voice.IsConnected) _ = voice.StopSpeechAsync();
