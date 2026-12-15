@@ -27,6 +27,10 @@ game/legacy/local.props
 # Local development evidence and installation backups
 .local/
 
+# Private workstation maintenance scripts
+/apply-session-move.command
+/dsh-fix-session-workspace.mjs
+
 # Private local encrypted profiles (runtime files belong outside the repository)
 **/*.vault.json
 **/voice-launch.json

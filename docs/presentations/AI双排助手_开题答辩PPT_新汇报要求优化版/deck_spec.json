@@ -18,7 +18,7 @@
     "size": "built-in default 16:9 landscape",
     "quality": "built-in default",
     "model_config": "built-in default; exact model not exposed",
-    "approved_sample_path": "/Users/cwwdka/Desktop/Slay the Sprie 2/AI双排助手_开题答辩PPT/origin_image/slide_07.png",
+    "approved_sample_path": "docs/presentations/AI双排助手_开题答辩PPT/origin_image/slide_07.png",
     "input_context_preparation": "local required images inspected with view_image; referenced_image_paths supplied to built-in image_gen",
     "handoff_rule": "Subagents must use the same built-in image_gen tool in generate mode and return a blocker if unavailable."
   },
@@ -31,7 +31,7 @@
     "deck_consistency": "match the approved sample palette, typography mood, mascot anatomy, rounded 3D finish and information density; vary layout by slide role"
   },
   "approved_style_reference": {
-    "path": "/Users/cwwdka/Desktop/Slay the Sprie 2/AI双排助手_开题答辩PPT/origin_image/slide_07.png",
+    "path": "docs/presentations/AI双排助手_开题答辩PPT/origin_image/slide_07.png",
     "role": "approved sample slide style reference",
     "fidelity": "match style, mascot appearance, typography mood, color palette and density only; do not copy its exact layout or content"
   },
