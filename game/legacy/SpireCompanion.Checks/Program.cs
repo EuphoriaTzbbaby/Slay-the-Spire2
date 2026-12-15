@@ -113,6 +113,23 @@ Check("Snapshot fingerprint excludes itself and detects combat changes", () => {
     Require(state.Fingerprint!=(state with {Energy=2}).Fingerprint);
     Require(state.Fingerprint!=(state with {Enemies=[new EnemyView(0,"enemy","敌人",10,20,0)]}).Fingerprint);
 });
+Check("AdvisorContract reads SpireNet recommendations, toggles AutoPlay, and steps once", () => {
+    FakeAdvisorEntry.Reset();
+    var contract = new AdvisorContract(typeof(FakeAdvisorEntry));
+    var initial = contract.Status();
+    Require(initial.Available && initial.Connected && !initial.AutoPlay);
+    Require(initial.Current is { WinRate: > 0.85, TopActions.Length: 2 });
+    var rec = initial.Current!;
+    Require(rec.TopActions[0].Label == "打出 打击" && Math.Abs(rec.TopActions[0].Prob - 0.70) < 1e-6);
+    Require(rec.TopActions[1].Label == "防御" && !rec.TopActions[1].Banned);
+    var loop = FakeAdvisorEntry.Loop!;
+    Require(contract.SetAutoPlay(true) && contract.Status().AutoPlay && loop.ResetCalls == 1);
+    Require(contract.AssistTop() && loop.AssistCalls == 1);
+    Require(!contract.SetAutoPlay(false) && !contract.Status().AutoPlay && loop.ResetCalls == 2);
+    var snap = new GameSnapshot("CombatRoom", "铁甲战士", 70, 80, 100, ["打击"], "1:Player", true, "") { Advisor = rec };
+    var brief = SnapshotBrief.Describe(snap);
+    Require(brief.Contains("SpireNet 策略参考") && brief.Contains("胜率 87.6%") && brief.Contains("1.打出 打击(70.0%)"));
+});
 passed += ChatChecks.RunAsync().GetAwaiter().GetResult();
 passed += await ConversationFocusChecks.RunAsync();
 passed += await CommandChecks.RunAsync();
@@ -138,4 +155,28 @@ public static class FakeSolver
     public static void Reset(){FullAutoEnabled=false;SolverDisabled=false;IsSearching=false;Reject=false;Persisted=false;IsDeploying=false;KeepDeploying=false;}
     public static void SetFullAuto(object host,object state,bool enabled){if(!Reject){FullAutoEnabled=enabled;IsSearching=enabled;IsDeploying=enabled;}}
     public static void SetSolverDisabled(bool disabled,bool persist){SolverDisabled=disabled;Persisted=persist;if(disabled){FullAutoEnabled=false;IsSearching=false;if(!KeepDeploying)IsDeploying=false;}}
+}
+public static class FakeAdvisorEntry
+{
+    public static FakeAdvisorLoop? Loop;
+    public static void Reset() { Loop = new FakeAdvisorLoop(); }
+}
+public sealed class FakeAdvisorLoop
+{
+    private readonly FakeAdvisorClient _client = new();
+    private readonly FakeAdvisorAutoPlay _autoPlay = new();
+    private readonly List<string> _shownLabels = ["打出 打击", "打出 打击", "防御"];
+    public int ResetCalls => _autoPlay.ResetCalls;
+    public int AssistCalls { get; private set; }
+    public System.Text.Json.Nodes.JsonObject? AskReply => System.Text.Json.Nodes.JsonNode.Parse(
+        """{"ok":true,"pwin":0.876,"value":0.74,"hp_pred":66.5,"actions":[{"row":0,"prob":0.45,"banned":false},{"row":1,"prob":0.25,"banned":false},{"row":2,"prob":0.30,"banned":false}]}"""
+    )?.AsObject();
+    public bool AssistTop() { AssistCalls++; return true; }
+    private sealed class FakeAdvisorClient { public bool Connected => true; }
+    private sealed class FakeAdvisorAutoPlay
+    {
+        public bool Enabled { get; set; }
+        public int ResetCalls { get; private set; }
+        public void ResetPending() { ResetCalls++; }
+    }
 }

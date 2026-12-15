@@ -84,6 +84,7 @@ internal static partial class GameReader
             Room = ReadRoom(run),
             Floor = run.TotalFloor,
             Ascension = run.AscensionLevel,
+            Advisor = AdvisorBridge.CurrentRecommendation(),
             Enemies = state?.Enemies.Select((e, i) => new EnemyView(i, e.Monster?.Id.Entry ?? "unknown",
                 e.Monster != null ? Text(e.Monster.Title) : "未知敌人", e.CurrentHp, e.MaxHp, e.Block,
                 IntentOf(e))).ToArray() ?? []
@@ -220,14 +221,13 @@ internal static partial class GameReader
                 return new RoomView("Treasure", "宝箱房", "先打开，再挑一个遗物", options.ToArray()) { Id = ScreenId(ui) };
             }
             case MerchantRoom shop:
-                var inventory = shop.GetLocalInventory();
+                var shopMe = run != null ? LocalContext.GetMe(run) : null;
+                var inventory = shopMe != null ? RunManager.Instance.MerchantSynchronizer.GetInventoryFor(shopMe) : null;
                 var proceed = LeaveOption(NMerchantRoom.Instance?.ProceedButton?.IsEnabled == true);
                 // Stock is only interactive after the inventory UI is open (same rule Spire Buddy follows).
                 if (inventory == null || NMerchantRoom.Instance?.Inventory?.IsOpen != true)
                     return new RoomView("Shop", "商店", "先打开商店界面", [new RoomOptionView("open", "查看商品", "打开商店界面", false), proceed])
                         { Id = ScreenId(shop) };
-                var shopState = run;
-                var shopMe = shopState != null ? LocalContext.GetMe(shopState) : null;
                 var potionsFull = shopMe != null && shopMe.PotionSlots.All(slot => slot != null);
                 var items = inventory.AllEntries.Select((entry, index) =>
                 {
@@ -335,29 +335,29 @@ internal static partial class GameReader
     public static void Purchase(string entryId)
     {
         if (!int.TryParse(entryId, out var index)) throw new InvalidOperationException("商品编号无效。");
-        var room = RunManager.Instance.DebugOnlyGetState()?.CurrentRoom as MerchantRoom
-            ?? throw new InvalidOperationException("当前不在商店。");
-        var entry = room.GetLocalInventory()?.AllEntries.ElementAtOrDefault(index)
+        var run = RunManager.Instance.DebugOnlyGetState();
+        if (run?.CurrentRoom is not MerchantRoom) throw new InvalidOperationException("当前不在商店。");
+        var player = LocalContext.GetMe(run) ?? throw new InvalidOperationException("本地角色未就绪。");
+        var inventory = RunManager.Instance.MerchantSynchronizer.GetInventoryFor(player)
+            ?? throw new InvalidOperationException("商店库存未就绪。");
+        var entry = inventory.AllEntries.ElementAtOrDefault(index)
             ?? throw new InvalidOperationException("商品已下架，请重新打开商店。");
         if (!entry.IsStocked) throw new InvalidOperationException("这件商品已售出。");
         if (!entry.EnoughGold) throw new InvalidOperationException($"金币不足：需要 {entry.Cost}。");
-        var inventory = room.GetLocalInventory() ?? throw new InvalidOperationException("商店库存未就绪。");
         if (entry is MerchantPotionEntry)
         {
-            var run = RunManager.Instance.DebugOnlyGetState();
-            var player = run != null ? LocalContext.GetMe(run) : null;
-            if (player != null && player.PotionSlots.All(slot => slot != null))
+            if (player.PotionSlots.All(slot => slot != null))
             {
                 // Buying a potion with a full belt would stall on the game's discard prompt.
                 var slot = Enumerable.Range(0, player.PotionSlots.Count).Last(i => player.PotionSlots[i] != null);
                 var potion = player.PotionSlots[slot] ?? throw new InvalidOperationException("药水栏读取失败。");
                 Godot.GD.Print("[SpireCompanion] shop_potion_replace");
-                _ = DiscardThenPurchase(potion, inventory, entry);
+                _ = DiscardThenPurchase(potion, entry);
                 return;
             }
         }
         // Fire and forget, same call the game's own purchase button uses.
-        _ = entry.OnTryPurchaseWrapper(inventory);
+        _ = RunManager.Instance.MerchantSynchronizer.PurchaseLocalEntry(entry);
     }
 
     public static bool CanSkipReward() =>
@@ -435,7 +435,7 @@ internal static partial class GameReader
         button.ForceClick();
     }
 
-    private static async Task DiscardThenPurchase(PotionModel potion, MerchantInventory inventory, MerchantEntry entry)
+    private static async Task DiscardThenPurchase(PotionModel potion, MerchantEntry entry)
     {
         try { await PotionCmd.Discard(potion); }
         catch (Exception error)
@@ -447,7 +447,7 @@ internal static partial class GameReader
         {
             try
             {
-                if (entry.IsStocked && entry.EnoughGold) _ = entry.OnTryPurchaseWrapper(inventory);
+                if (entry.IsStocked && entry.EnoughGold) _ = RunManager.Instance.MerchantSynchronizer.PurchaseLocalEntry(entry);
             }
             catch (Exception error) { Godot.GD.PushError($"[SpireCompanion] shop_potion_buy: {error.Message}"); }
         }).CallDeferred();

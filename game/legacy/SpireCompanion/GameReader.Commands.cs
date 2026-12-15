@@ -15,7 +15,7 @@ internal static partial class GameReader
     public static bool CanExecuteCommand()
     {
         var manager = RunManager.Instance;
-        return manager.NetService?.IsGameLoading != true && !SolverBridge.Owned;
+        return manager.NetService?.IsGameLoading != true && !SolverBridge.Owned && !AdvisorBridge.Owned;
     }
 
     // Supplement only chat's snapshot; do not change the existing automatic decision policy.

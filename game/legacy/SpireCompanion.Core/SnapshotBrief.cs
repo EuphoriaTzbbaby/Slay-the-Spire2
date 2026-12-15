@@ -26,6 +26,18 @@ public static class SnapshotBrief
             text.Append($"；敌人：{string.Join("、", snapshot.Enemies.Select(enemy => $"{enemy.Name} {enemy.Hp}/{enemy.MaxHp}" + (enemy.Intent.Length > 0 ? $"[意图:{enemy.Intent}]" : "")))}");
         if (snapshot.Deck.Length > 0)
             text.Append($"；牌组 {snapshot.Deck.Length} 张（{string.Join("、", snapshot.Deck.Take(12).Select(card => card.Name))}）");
+        if (snapshot.Advisor is { } advisor)
+        {
+            text.Append("；SpireNet 策略参考：");
+            if (advisor.WinRate is { } wr) text.Append($"胜率 {wr * 100:0.0}% ");
+            if (advisor.Value is { } val) text.Append($"估值 {val:+0.00;-0.00;0.00} ");
+            if (advisor.TopActions.Length > 0)
+            {
+                text.Append("推荐 ");
+                text.Append(string.Join("、", advisor.TopActions.Take(3)
+                    .Select((a, i) => $"{i + 1}.{a.Label}({a.Prob * 100:0.0}%){(a.Banned ? "[UXGuard禁]" : "")}")));
+            }
+        }
         return text.ToString();
     }
 

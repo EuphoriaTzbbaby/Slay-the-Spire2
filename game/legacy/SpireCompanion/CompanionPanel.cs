@@ -57,6 +57,7 @@ internal sealed class CompanionPanel
     private Button toggle = null!;
     private VoiceHudButton? voiceHud;
     private Button solverStart = null!;
+    private Button advisorStep = null!;
     private Button solverToggle = null!;
     private bool solverAuto;
     private bool solverSuspended;
@@ -191,10 +192,14 @@ internal sealed class CompanionPanel
         solverToggle.Pressed += ToggleSolverAuto;
         UiStyle.Secondary(solverToggle); UiStyle.Size(solverToggle, 44);
         controlCard.AddChild(solverToggle);
-        solverStart = new Button { Text = "交给 CombatSolver 打本场战斗" };
+        solverStart = new Button { Text = "交给 SpireNet / 求解器接管" };
         solverStart.Pressed += StartSolver;
         UiStyle.Primary(solverStart); UiStyle.Size(solverStart, 44);
         controlCard.AddChild(solverStart);
+        advisorStep = new Button { Text = "SpireNet 走一步（Top-1）", Visible = false };
+        advisorStep.Pressed += StepAdvisorOnce;
+        UiStyle.Secondary(advisorStep); UiStyle.Size(advisorStep, 42);
+        controlCard.AddChild(advisorStep);
         pause = new Button { Text = "暂停所有本模块动作" };
         pause.Pressed += PauseAll;
         UiStyle.Secondary(pause); UiStyle.Size(pause, 44);
@@ -307,6 +312,8 @@ internal sealed class CompanionPanel
             voice.Stop();
             voiceService.Dispose();
             chat.Dispose();
+            try { AdvisorBridge.StopOwned(); }
+            catch (Exception error) { GD.PushError($"[SpireCompanion] shutdown_advisor_stop: {error}"); }
             try { SolverBridge.StopOwned(); }
             catch (Exception error) { GD.PushError($"[SpireCompanion] shutdown_stop: {error}"); }
         };
@@ -958,6 +965,7 @@ internal sealed class CompanionPanel
             case "pause":
                 chat.Cancel();
                 if (autoEnabled) SuspendAuto("语音：已暂停自动操作，说「恢复」继续。");
+                if (AdvisorBridge.Owned) { try { AdvisorBridge.StopOwned(); } catch (Exception e) { GD.PushError($"[SpireCompanion] voice_stop_advisor: {e}"); } }
                 if (SolverBridge.Owned) { solverSuspended = true; try { SolverBridge.StopOwned(); } catch (Exception e) { GD.PushError($"[SpireCompanion] voice_stop_solver: {e}"); } }
                 break;
             case "resume":
@@ -965,8 +973,16 @@ internal sealed class CompanionPanel
                 if (handled) { ResumeAuto(); chat.Notify("语音：已恢复自动执行。"); }
                 break;
             case "handoff":
-                try { handled = SolverBridge.Owned || SolverBridge.CanStart; if (!SolverBridge.Owned && handled) SolverBridge.Start(); }
-                catch (Exception error) { GD.PushWarning($"[SpireCompanion] voice_handoff: {error.Message}"); handled = false; }
+                if (AdvisorBridge.Available)
+                {
+                    try { StopAuto(); AdvisorBridge.StartAutoPlay(); handled = true; chat.Notify("语音：已交给 SpireNet 自动接管，说「暂停」可随时停止。"); }
+                    catch (Exception error) { GD.PushWarning($"[SpireCompanion] voice_advisor_handoff: {error.Message}"); handled = false; }
+                }
+                else
+                {
+                    try { handled = SolverBridge.Owned || SolverBridge.CanStart; if (!SolverBridge.Owned && handled) SolverBridge.Start(); }
+                    catch (Exception error) { GD.PushWarning($"[SpireCompanion] voice_handoff: {error.Message}"); handled = false; }
+                }
                 break;
             default: handled = false; break;
         }
@@ -1024,7 +1040,7 @@ internal sealed class CompanionPanel
     /// <summary>Auto mode only ever acts on an executable screen, one decision per observed state.</summary>
     private void AutoStep(GameSnapshot next)
     {
-        if (!autoEnabled || autoSuspended || chat.Busy || SolverBridge.Owned) return;
+        if (!autoEnabled || autoSuspended || chat.Busy || SolverBridge.Owned || AdvisorBridge.Owned) return;
         if (autoPending.Length > 0 || autoWait > 0)
         {
             if (next.Room is { } waiting && waiting.Options.Length > 0)
@@ -1620,6 +1636,14 @@ internal sealed class CompanionPanel
     {
         if (!autoEnabled)
         {
+            if (AdvisorBridge.Owned)
+            {
+                try { AdvisorBridge.StopOwned(); message = "快捷键 WW：已停止 SpireNet 自动爬塔。"; }
+                catch (Exception error) { message = "SpireNet 停止未确认，请手动停止。"; GD.PushError($"[SpireCompanion] hotkey_advisor_stop: {error}"); }
+                chat.Notify(message);
+                GD.Print("[SpireCompanion] hotkey_toggle action=advisor_stop");
+                return;
+            }
             if (SolverBridge.Owned)
             {
                 solverSuspended = true;
@@ -1651,6 +1675,11 @@ internal sealed class CompanionPanel
             return;
         }
         SuspendAuto("快捷键 WW：已暂停自动操作，再双击 W 恢复。");
+        if (AdvisorBridge.Owned)
+        {
+            try { AdvisorBridge.StopOwned(); message = "快捷键 WW：已暂停自动并停止 SpireNet 自动爬塔。"; }
+            catch (Exception error) { message = "快捷键 WW：自动已暂停，但 SpireNet 停止未确认。"; GD.PushError($"[SpireCompanion] hotkey_advisor_stop: {error}"); }
+        }
         if (SolverBridge.Owned)
         {
             try { SolverBridge.StopOwned(); message = "快捷键 WW：已暂停自动并停止求解器，再双击 W 恢复。"; }
@@ -1671,22 +1700,63 @@ internal sealed class CompanionPanel
         solverSuspended = true;
         StopAuto();
         chat.Cancel();
-        try { SolverBridge.StopOwned(); message = "本模块已暂停，已接管的求解器也已停止。"; }
-        catch (Exception error)
-        {
-            message = "本模块已暂停，但求解器停止未确认，请手动停止求解器。";
-            GD.PushError($"[SpireCompanion] solver_stop: {error}");
-        }
+        var errors = new List<string>();
+        try { AdvisorBridge.StopOwned(); }
+        catch (Exception error) { errors.Add("SpireNet"); GD.PushError($"[SpireCompanion] advisor_stop: {error}"); }
+        try { SolverBridge.StopOwned(); }
+        catch (Exception error) { errors.Add("求解器"); GD.PushError($"[SpireCompanion] solver_stop: {error}"); }
+        message = errors.Count == 0
+            ? "本模块已暂停，已接管的自动操作也已停止。"
+            : $"本模块已暂停，但 {string.Join(" / ", errors)} 停止未确认，请手动停止。";
         Refresh();
     }
 
     private void StartSolver()
     {
+        if (AdvisorBridge.Available)
+        {
+            try
+            {
+                if (AdvisorBridge.Owned)
+                {
+                    AdvisorBridge.StopOwned();
+                    message = "已停止 SpireNet 自动爬塔。";
+                }
+                else
+                {
+                    StopAuto();
+                    AdvisorBridge.StartAutoPlay();
+                    message = "已交给 SpireNet 全自动接管（战斗 + 局外）；暂停按钮或双击 W 可随时停止。";
+                }
+            }
+            catch (Exception error)
+            {
+                message = $"SpireNet 接管失败：{error.Message}";
+                GD.PushError($"[SpireCompanion] advisor_start: {error}");
+            }
+            Refresh();
+            return;
+        }
         try { SolverBridge.Start(); message = "已交给 CombatSolver；暂停按钮可停止接管。"; }
         catch (Exception error)
         {
             message = "求解器未成功接管，详见日志；不会改用模型出牌。";
             GD.PushError($"[SpireCompanion] solver_start: {error}");
+        }
+        Refresh();
+    }
+
+    private void StepAdvisorOnce()
+    {
+        try
+        {
+            var clicked = AdvisorBridge.StepOnce();
+            message = clicked ? "已执行 SpireNet Top-1 推荐动作。" : "当前界面暂无可执行的 SpireNet 推荐动作。";
+        }
+        catch (Exception error)
+        {
+            message = $"SpireNet 单步执行失败：{error.Message}";
+            GD.PushError($"[SpireCompanion] advisor_step: {error}");
         }
         Refresh();
     }
@@ -1712,6 +1782,7 @@ internal sealed class CompanionPanel
             }
             SolverBridge.ObserveLifecycle();
             var next = GameReader.Read();
+            var advisor = AdvisorBridge.Status();
             var solver = SolverBridge.Status();
             UpdateDecision(next);
             if (GameReader.IsGameOver())
@@ -1724,14 +1795,33 @@ internal sealed class CompanionPanel
                 }
             }
             else defeatNotified = false;
-            SolverAutoStep(next);
+            if (!advisor.Available) SolverAutoStep(next);
             AutoStep(next);
             ProactiveStep(next);
             SyncPlan(next);
-            stateLabel.Text = SolverBridge.Owned ? "求解器接管" : "指令待命";
-            stateLabel.AddThemeColorOverride("font_color", SolverBridge.Owned ? UiStyle.AccentDeep : UiStyle.Good);
-            status.Text = $"场景：{next.Scene} · {next.CombatTurn}\n角色：{next.Character} · HP {next.Hp}/{next.MaxHp} · 金币 {next.Gold}\n能量：{next.Energy?.ToString() ?? "—"} · 格挡：{next.Block}\n手牌：{string.Join("、", next.Cards.Select(c => $"{c.Name}({c.Cost})"))}\n敌人：{string.Join("、", next.Enemies.Select(e => $"{e.Name} {e.Hp}/{e.MaxHp}"))}\n牌组 {next.Deck.Length} · 遗物 {next.Relics.Length} · 药水 {next.Potions.Length}\n阶段：{(next.CanEndTurn ? "可操作" : next.BlockReason)}\n求解器：{solver.Description}\n{message}";
-            solverStart.Disabled = !solver.Available || solver.FullAuto || solver.Deploying || SolverBridge.Owned || !SolverBridge.CanStart;
+            var takingOver = AdvisorBridge.Owned || SolverBridge.Owned;
+            stateLabel.Text = AdvisorBridge.Owned ? "SpireNet 接管" : SolverBridge.Owned ? "求解器接管" : "指令待命";
+            stateLabel.AddThemeColorOverride("font_color", takingOver ? UiStyle.AccentDeep : UiStyle.Good);
+            var engineLine = advisor.Available ? $"决策大脑：{advisor.Description}" : $"求解器：{solver.Description}";
+            var topLine = advisor.Current is { TopActions.Length: > 0 } rec
+                ? $"\n推荐：{string.Join(" / ", rec.TopActions.Take(3).Select(a => $"{a.Label}({a.Prob * 100:0}%)"))}"
+                : "";
+            status.Text = $"场景：{next.Scene} · {next.CombatTurn}\n角色：{next.Character} · HP {next.Hp}/{next.MaxHp} · 金币 {next.Gold}\n能量：{next.Energy?.ToString() ?? "—"} · 格挡：{next.Block}\n手牌：{string.Join("、", next.Cards.Select(c => $"{c.Name}({c.Cost})"))}\n敌人：{string.Join("、", next.Enemies.Select(e => $"{e.Name} {e.Hp}/{e.MaxHp}"))}\n牌组 {next.Deck.Length} · 遗物 {next.Relics.Length} · 药水 {next.Potions.Length}\n阶段：{(next.CanEndTurn ? "可操作" : next.BlockReason)}\n{engineLine}{topLine}\n{message}";
+            if (advisor.Available)
+            {
+                solverToggle.Visible = false;
+                solverStart.Text = AdvisorBridge.Owned ? "停止 SpireNet 自动爬塔" : "交给 SpireNet 自动接管";
+                solverStart.Disabled = !advisor.Connected;
+                advisorStep.Visible = true;
+                advisorStep.Disabled = !advisor.Connected || advisor.Current is not { TopActions.Length: > 0 };
+            }
+            else
+            {
+                solverToggle.Visible = true;
+                solverStart.Text = "交给 CombatSolver 打本场战斗";
+                solverStart.Disabled = !solver.Available || solver.FullAuto || solver.Deploying || SolverBridge.Owned || !SolverBridge.CanStart;
+                advisorStep.Visible = false;
+            }
             if (!reportedReady)
             {
                 reportedReady = true;

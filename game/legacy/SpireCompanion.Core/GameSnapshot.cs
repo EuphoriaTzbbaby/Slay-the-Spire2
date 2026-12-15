@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace SpireCompanion.Core;
 
@@ -33,7 +34,10 @@ public sealed record GameSnapshot(string Scene, string Character, int Hp, int Ma
     /// <summary>Current run floor and ascension, used for tool queries and plan reviews.</summary>
     public int Floor { get; init; }
     public int Ascension { get; init; }
-    [System.Text.Json.Serialization.JsonIgnore]
+    /// <summary>Optional real-time recommendation and win-rate from SpireAdvisor/SpireNet when installed.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public AdvisorRecommendation? Advisor { get; init; }
+    [JsonIgnore]
     public string Fingerprint => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(this))));
 }
 
