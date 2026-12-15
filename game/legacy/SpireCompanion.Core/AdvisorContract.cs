@@ -76,19 +76,32 @@ public sealed class AdvisorContract
     {
         var client = loopType.GetField("_client", AnyInstance)?.GetValue(loop);
         if (client == null) return false;
-        return client.GetType().GetProperty("Connected", AnyInstance)?.GetValue(client) as bool? ?? false;
+        var type = client.GetType();
+        if (type.GetField("Connected", AnyInstance)?.GetValue(client) is bool fieldVal) return fieldVal;
+        if (type.GetProperty("Connected", AnyInstance)?.GetValue(client) is bool propVal) return propVal;
+        return false;
     }
 
     private static bool ReadAutoPlay(object loop, Type loopType)
     {
         var auto = loopType.GetField("_autoPlay", AnyInstance)?.GetValue(loop);
         if (auto == null) return false;
-        return auto.GetType().GetProperty("Enabled", AnyInstance)?.GetValue(auto) as bool? ?? false;
+        var type = auto.GetType();
+        if (type.GetProperty("Enabled", AnyInstance)?.GetValue(auto) is bool propVal) return propVal;
+        if (type.GetField("Enabled", AnyInstance)?.GetValue(auto) is bool fieldVal) return fieldVal;
+        return false;
     }
 
     private static AdvisorRecommendation? ReadRecommendation(object loop, Type loopType)
     {
-        var reply = loopType.GetProperty("AskReply", AnyInstance)?.GetValue(loop) as JsonObject;
+        var rawReply = loopType.GetProperty("AskReply", AnyInstance)?.GetValue(loop)
+            ?? loopType.GetField("_reply", AnyInstance)?.GetValue(loop);
+        var reply = rawReply as JsonObject;
+        if (reply == null && rawReply != null)
+        {
+            var json = rawReply.GetType().GetMethod("ToJsonString", AnyInstance, Type.EmptyTypes)?.Invoke(rawReply, null) as string;
+            if (!string.IsNullOrEmpty(json)) reply = JsonNode.Parse(json) as JsonObject;
+        }
         if (reply == null) return null;
         if (reply["ok"] is JsonValue okVal && okVal.TryGetValue(out bool ok) && !ok) return null;
 

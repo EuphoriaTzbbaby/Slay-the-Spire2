@@ -176,7 +176,7 @@ public sealed class FakeAdvisorLoop
         """{"ok":true,"pwin":0.876,"value":0.74,"hp_pred":66.5,"actions":[{"row":0,"prob":0.45,"banned":false},{"row":1,"prob":0.25,"banned":false},{"row":2,"prob":0.30,"banned":false}]}"""
     )?.AsObject();
     public bool AssistTop() { AssistCalls++; return true; }
-    private sealed class FakeAdvisorClient { public bool Connected => true; }
+    private sealed class FakeAdvisorClient { public volatile bool Connected = true; }
     private sealed class FakeAdvisorAutoPlay
     {
         public bool Enabled { get; set; }
