@@ -59,6 +59,13 @@ internal sealed class CompanionPanel
     private Button solverStart = null!;
     private Button advisorStep = null!;
     private Button solverToggle = null!;
+    private readonly CoopClient coop;
+    private Label coopStatus = null!;
+    private Button coopAct = null!;
+    private Button coopPause = null!;
+    private bool coopBusy;
+    private double coopPollTimer;
+    private CoopBotStatus lastCoop = new(false, false, "未检测到 AI 队友实例");
     private bool solverAuto;
     private bool solverSuspended;
     private bool voiceEnabled;
@@ -207,6 +214,25 @@ internal sealed class CompanionPanel
         controlCard.AddChild(pause);
         controlCard.AddChild(UiStyle.Hint("快捷键：双击 W 依次切换「关 → 开 → 暂停 → 恢复」；暂停时同时停止已接管的求解器；聊天输入时不会触发。"));
 
+        var coopPortText = System.Environment.GetEnvironmentVariable("SPIRE_COMPANION_COOP_PORT");
+        var coopPort = int.TryParse(coopPortText, out var parsedCoop) && parsedCoop is > 0 and <= 65535 ? parsedCoop : 17870;
+        coop = new CoopClient(coopPort);
+
+        var coopCard = UiStyle.Card(body, "双人 AI 队友（Co-op）");
+        coopStatus = new Label { Text = "未检测到 AI 队友实例（运行 scripts/coop_launch.py 启动）", AutowrapMode = TextServer.AutowrapMode.WordSmart };
+        coopStatus.AddThemeColorOverride("font_color", UiStyle.Muted);
+        coopCard.AddChild(coopStatus);
+        var coopButtons = new HBoxContainer();
+        coopAct = new Button { Text = "到 AI 队友行动" };
+        coopAct.Pressed += () => TriggerCoopTurn("玩家点击交接，请你行动");
+        coopPause = new Button { Text = "暂停 AI 队友" };
+        coopPause.Pressed += () => { _ = PauseCoopBotAsync(); };
+        UiStyle.Primary(coopAct); UiStyle.Secondary(coopPause);
+        foreach (var btn in new[] { coopAct, coopPause })
+        { UiStyle.Size(btn, 40); btn.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill; coopButtons.AddChild(btn); }
+        coopCard.AddChild(coopButtons);
+        coopCard.AddChild(UiStyle.Hint("双人模式下说「到你了」「集火左边/右边」「先叠甲」或点按钮，AI 队友会自动规划并执行本回合，再由小棉花口播汇报。"));
+
         var debugCard = UiStyle.Card(body, "调试");
         var export = new Button { Text = "导出当前状态" };
         export.Pressed += ExportSnapshot;
@@ -315,6 +341,7 @@ internal sealed class CompanionPanel
             voice.Stop();
             voiceService.Dispose();
             chat.Dispose();
+            coop.Dispose();
             try { AdvisorBridge.StopOwned(); }
             catch (Exception error) { GD.PushError($"[SpireCompanion] shutdown_advisor_stop: {error}"); }
             try { SolverBridge.StopOwned(); }
@@ -335,6 +362,12 @@ internal sealed class CompanionPanel
 
     private void Tick(double delta)
     {
+        if (delta > 0 && coopPollTimer <= 0)
+        {
+            coopPollTimer = 2.0;
+            _ = PollCoopStatusAsync();
+        }
+        else if (delta > 0) coopPollTimer -= delta;
         PollVoiceShortcut(); // Closing wins over voice messages queued for this frame.
         while (mainQueue.TryDequeue(out var update)) update();
         UpdateVoiceHud();
@@ -977,6 +1010,7 @@ internal sealed class CompanionPanel
             case "pause":
                 chat.Cancel();
                 if (autoEnabled) SuspendAuto("语音：已暂停自动操作，说「恢复」继续。");
+                if (lastCoop.Online) _ = PauseCoopBotAsync();
                 if (AdvisorBridge.Owned) { try { AdvisorBridge.StopOwned(); } catch (Exception e) { GD.PushError($"[SpireCompanion] voice_stop_advisor: {e}"); } }
                 if (SolverBridge.Owned) { solverSuspended = true; try { SolverBridge.StopOwned(); } catch (Exception e) { GD.PushError($"[SpireCompanion] voice_stop_solver: {e}"); } }
                 break;
@@ -985,7 +1019,12 @@ internal sealed class CompanionPanel
                 if (handled) { ResumeAuto(); chat.Notify("语音：已恢复自动执行。"); }
                 break;
             case "handoff":
-                if (AdvisorBridge.Available)
+                if (lastCoop.Online)
+                {
+                    TriggerCoopTurn("玩家语音交接回合，请你配合队友行动");
+                    handled = true;
+                }
+                else if (AdvisorBridge.Available)
                 {
                     try { StopAuto(); AdvisorBridge.StartAutoPlay(); handled = true; chat.Notify("语音：已交给 SpireNet 自动接管，说「暂停」可随时停止。"); }
                     catch (Exception error) { GD.PushWarning($"[SpireCompanion] voice_advisor_handoff: {error.Message}"); handled = false; }
@@ -1712,6 +1751,7 @@ internal sealed class CompanionPanel
         solverSuspended = true;
         StopAuto();
         chat.Cancel();
+        if (lastCoop.Online) _ = PauseCoopBotAsync();
         var errors = new List<string>();
         try { AdvisorBridge.StopOwned(); }
         catch (Exception error) { errors.Add("SpireNet"); GD.PushError($"[SpireCompanion] advisor_stop: {error}"); }
@@ -1756,6 +1796,107 @@ internal sealed class CompanionPanel
             GD.PushError($"[SpireCompanion] solver_start: {error}");
         }
         Refresh();
+    }
+
+    private async Task PollCoopStatusAsync()
+    {
+        var status = await coop.GetStatusAsync().ConfigureAwait(false);
+        mainQueue.Enqueue(() =>
+        {
+            lastCoop = status;
+            if (coopStatus != null && GodotObject.IsInstanceValid(coopStatus))
+            {
+                coopStatus.Text = status.Online
+                    ? (status.Snapshot is { } botSnap
+                        ? $"在线 · {botSnap.Character} HP {botSnap.Hp}/{botSnap.MaxHp} 能量 {botSnap.Energy?.ToString() ?? "—"} · {status.LastAction}"
+                        : $"在线 · {status.LastAction}")
+                    : status.LastAction;
+            }
+            if (coopAct != null && GodotObject.IsInstanceValid(coopAct))
+                coopAct.Disabled = !status.Online || status.Busy || coopBusy;
+            if (coopPause != null && GodotObject.IsInstanceValid(coopPause))
+                coopPause.Disabled = !status.Online;
+        });
+    }
+
+    private async Task PauseCoopBotAsync()
+    {
+        var result = await coop.PauseAsync().ConfigureAwait(false);
+        mainQueue.Enqueue(() =>
+        {
+            message = result.Message;
+            chat.Notify("AI 队友：" + result.Message);
+            _ = PollCoopStatusAsync();
+        });
+    }
+
+    private void TriggerCoopTurn(string directive)
+    {
+        if (coopBusy) { chat.Notify("AI 队友正在规划或出牌中，请稍候。"); return; }
+        coopBusy = true;
+        if (coopAct != null) coopAct.Disabled = true;
+        var hostSnapshot = GameReader.Read();
+        var (config, apiKey) = chat.RequestContext;
+        var planText = plan.Describe();
+        chat.Notify("正在让 AI 队友分析双人局势并行动…");
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+                var botStatus = await coop.GetStatusAsync(cts.Token).ConfigureAwait(false);
+                if (!botStatus.Online || botStatus.Snapshot is not { } botSnap)
+                {
+                    mainQueue.Enqueue(() => chat.Notify("未连接到 AI 队友实例（127.0.0.1:17870），请先运行 scripts/coop_launch.py 启动。"));
+                    return;
+                }
+                if (botSnap.Enemies.Length > 0 && botSnap.Cards.Length > 0)
+                {
+                    var turnPlan = await chat.PlanCoopTurnAsync(config, apiKey, hostSnapshot, botSnap, directive, cts.Token).ConfigureAwait(false);
+                    if (turnPlan.Actions.Length == 0)
+                    {
+                        mainQueue.Enqueue(() => chat.Notify("AI 队友当前没有可执行的手牌计划，请稍后重试或手动操作。"));
+                        return;
+                    }
+                    var exec = await coop.ExecuteCombatPlanAsync(turnPlan, cts.Token).ConfigureAwait(false);
+                    var spoken = !string.IsNullOrWhiteSpace(turnPlan.Summary) ? turnPlan.Summary : exec.Message;
+                    mainQueue.Enqueue(() => chat.SayCoop(spoken));
+                }
+                else if (botSnap.Room is { Options.Length: > 0 } botRoom)
+                {
+                    var decision = await chat.DecideAsync(botSnap, botRoom.Options, botRoom.Required,
+                        "双人模式 AI 队友决策：" + directive, cts.Token, planText).ConfigureAwait(false);
+                    var (id, _, reason) = ChoiceParser.ParseWithIds(decision, botRoom.Options.Where(o => !o.Locked).Select(o => o.Id).ToArray());
+                    if (string.IsNullOrEmpty(id))
+                    {
+                        mainQueue.Enqueue(() => chat.Notify("AI 队友局外界面暂未选出有效选项。"));
+                        return;
+                    }
+                    var picked = botRoom.Options.FirstOrDefault(o => o.Id == id);
+                    var exec = await coop.ChooseRoomOptionAsync(id, cts.Token).ConfigureAwait(false);
+                    var spoken = exec.Ok
+                        ? $"我这边选了「{GameText.Plain(picked?.Name ?? id)}」{(string.IsNullOrWhiteSpace(reason) ? "" : "，" + reason)}"
+                        : "我这边暂时点不了这个选项：" + exec.Message;
+                    mainQueue.Enqueue(() => chat.SayCoop(spoken));
+                }
+                else
+                {
+                    mainQueue.Enqueue(() => chat.Notify($"AI 队友当前在 {botSnap.Scene}，暂无可执行的战斗手牌或局外选项。"));
+                }
+            }
+            catch (Exception error)
+            {
+                mainQueue.Enqueue(() => chat.Notify($"AI 队友行动失败：{error.Message}"));
+            }
+            finally
+            {
+                mainQueue.Enqueue(() =>
+                {
+                    coopBusy = false;
+                    _ = PollCoopStatusAsync();
+                });
+            }
+        });
     }
 
     private void StepAdvisorOnce()

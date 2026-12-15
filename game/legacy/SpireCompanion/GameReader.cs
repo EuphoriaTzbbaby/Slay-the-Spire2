@@ -56,8 +56,7 @@ internal static partial class GameReader
         var handUi = NCombatRoom.Instance?.Ui?.Hand;
         var conflict = AppDomain.CurrentDomain.GetAssemblies()
             .Select(a => a.GetName().Name).FirstOrDefault(n => ConflictingControllers.Contains(n));
-        var reason = run.Players.Count != 1 ? "当前仅支持单人" :
-            conflict != null ? $"检测到 {conflict}，本阶段仅只读，避免双重控制" :
+        var reason = conflict != null ? $"检测到 {conflict}，本阶段仅只读，避免双重控制" :
             manager.NetService?.IsGameLoading == true ? "游戏加载中" :
             state == null ? "当前不在战斗中" :
             state.CurrentSide != CombatSide.Player || player.PlayerCombatState?.Phase != PlayerTurnPhase.Play ? "不是玩家可操作阶段" :
@@ -65,6 +64,16 @@ internal static partial class GameReader
             manager.ActionExecutor.IsRunning || !manager.ActionQueueSet.IsEmpty ? "动作正在结算" :
             NOverlayStack.Instance?.Peek() != null ? "请先关闭覆盖界面或完成选牌" :
             handUi == null || handUi.InCardPlay || handUi.CurrentMode != NPlayerHand.Mode.Play ? "手牌尚未就绪" : "";
+        var teammates = run.Players.Count > 1
+            ? run.Players.Where(p => p != player).Select(m => new TeammateView(
+                Text(m.Character.Title),
+                m.Creature.CurrentHp,
+                m.Creature.MaxHp,
+                m.Creature.Block,
+                state != null ? m.PlayerCombatState?.Energy : null,
+                state != null ? m.PlayerCombatState?.Hand.Cards.Select(c => Text(c.Title)).ToArray() ?? [] : [],
+                state != null && combat.IsPlayerReadyToEndTurn(m))).ToArray()
+            : null;
         return new(run.CurrentRoom?.GetType().Name ?? "未知场景", Text(player.Character.Title),
             player.Creature.CurrentHp, player.Creature.MaxHp, player.Gold,
             state != null ? player.PlayerCombatState?.Hand.Cards.Select(c => Text(c.Title)).ToArray() ?? [] : [],
@@ -85,6 +94,7 @@ internal static partial class GameReader
             Floor = run.TotalFloor,
             Ascension = run.AscensionLevel,
             Advisor = AdvisorBridge.CurrentRecommendation(),
+            Teammates = teammates,
             Enemies = state?.Enemies.Select((e, i) => new EnemyView(i, e.Monster?.Id.Entry ?? "unknown",
                 e.Monster != null ? Text(e.Monster.Title) : "未知敌人", e.CurrentHp, e.MaxHp, e.Block,
                 IntentOf(e))).ToArray() ?? []
@@ -99,6 +109,24 @@ internal static partial class GameReader
         var run = RunManager.Instance.DebugOnlyGetState()!;
         Player player = LocalContext.GetMe(run) ?? throw new InvalidOperationException("本地角色已失效");
         PlayerCmd.EndTurn(player, canBackOut: false);
+    }
+
+    public static string? PlayHandCard(int cardIndex, int targetIndex)
+    {
+        var manager = RunManager.Instance;
+        var run = manager.IsInProgress ? manager.DebugOnlyGetState() : null;
+        var player = run != null ? LocalContext.GetMe(run) : null;
+        var state = CombatManager.Instance.IsInProgress ? CombatManager.Instance.DebugOnlyGetState() : null;
+        if (player == null || state == null || player.PlayerCombatState == null) return null;
+        var cards = player.PlayerCombatState.Hand.Cards;
+        if (cardIndex < 0 || cardIndex >= cards.Count) return null;
+        var card = cards[cardIndex];
+        Creature? target = null;
+        if (targetIndex >= 0 && targetIndex < state.Enemies.Count)
+            target = state.Enemies[targetIndex];
+        else if (card.TargetType == MegaCrit.Sts2.Core.Entities.Cards.TargetType.AnyEnemy && state.Enemies.Count > 0)
+            target = state.Enemies.FirstOrDefault(e => e.IsAlive) ?? state.Enemies[0];
+        return card.TryManualPlay(target) ? Text(card.Title) : null;
     }
 
     /// <summary>

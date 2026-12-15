@@ -8,6 +8,7 @@ namespace SpireCompanion.Core;
 public sealed record CardView(int Index, string Id, string Name, string Cost, bool Upgraded, string Text = "");
 public sealed record ItemView(int Index, string Id, string Name, string Text = "");
 public sealed record EnemyView(int Index, string Id, string Name, int Hp, int MaxHp, int Block, string Intent = "");
+public sealed record TeammateView(string Character, int Hp, int MaxHp, int Block, int? Energy, string[] Hand, bool EndedTurn);
 public sealed record RoomOptionView(string Id, string Name, string Detail, bool Locked);
 public sealed record RoomView(string Kind, string Title, string Description, RoomOptionView[] Options)
 {
@@ -37,6 +38,9 @@ public sealed record GameSnapshot(string Scene, string Character, int Hp, int Ma
     /// <summary>Optional real-time recommendation and win-rate from SpireAdvisor/SpireNet when installed.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public AdvisorRecommendation? Advisor { get; init; }
+    /// <summary>Teammate states in multiplayer co-op runs; null in solo runs.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public TeammateView[]? Teammates { get; init; }
     [JsonIgnore]
     public string Fingerprint => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(this))));
 }

@@ -160,6 +160,20 @@ public sealed class ChatClient : IDisposable
         return await PostAsync(settings, apiKey, messages, cancellation, 1000, structured: true).ConfigureAwait(false);
     }
 
+    /// <summary>Plans an entire combat turn for the co-op AI teammate in one structured call.</summary>
+    public async Task<CoopTurnPlan> PlanCoopTurnAsync(ChatSettings settings, string apiKey,
+        GameSnapshot hostSnapshot, GameSnapshot botSnapshot, string directive, CancellationToken cancellation)
+    {
+        var (system, user) = CoopTurnPlanner.BuildPrompt(hostSnapshot, botSnapshot, directive);
+        var messages = new List<object>
+        {
+            new { role = "system", content = system },
+            new { role = "user", content = user }
+        };
+        var raw = await PostAsync(settings, apiKey, messages, cancellation, 1000, structured: true).ConfigureAwait(false);
+        return CoopTurnPlanner.ParsePlan(raw, botSnapshot.Cards.Length, botSnapshot.Enemies.Length);
+    }
+
     private static readonly object[] ChatTools =
     [
         Function("lookup_card", "查询任意卡牌的官方效果文本（只读）。",

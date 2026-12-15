@@ -134,6 +134,21 @@ Check("AdvisorContract reads SpireNet recommendations, toggles AutoPlay, and ste
     var rendered = CurrentChoiceAdvice.Render(rewardOpts, """{"id":"2","reason":"0费伤害还能挂虚弱，前期过渡极稳"}""", false, rewardAdvisor);
     Require(rendered.Contains("眼部攻击") && rendered.Contains("SpireNet 推荐 100.0%") && rendered.Contains("当前胜率 92.1%") && rendered.Contains("0费伤害还能挂虚弱"));
 });
+Check("CoopTurnPlanner parses valid plays, filters out-of-range indices, and describes teammates", () => {
+    var host = new GameSnapshot("CombatRoom", "铁甲战士", 68, 80, 99, ["打击"], "1:Player", true, "")
+    {
+        Energy = 3, Block = 5,
+        Enemies = [new EnemyView(0, "cultist", "邪教徒", 40, 48, 0, "攻击 12"), new EnemyView(1, "louse", "虱虫", 14, 14, 0, "攻击 6x2")],
+        Teammates = [new TeammateView("静默猎手", 60, 70, 8, 3, ["中立化", "打击"], false)]
+    };
+    var brief = SnapshotBrief.Describe(host);
+    Require(brief.Contains("队友：静默猎手 HP 60/70 格挡 8 能量 3[行动中]") && brief.Contains("预计总来伤约 24") && brief.Contains("防线缺口 19"));
+    var (sys, usr) = CoopTurnPlanner.BuildPrompt(host, host, "集火左边");
+    Require(sys.Contains("player_directive") && usr.Contains("集火左边"));
+    var plan = CoopTurnPlanner.ParsePlan("""{"actions":[{"type":"play","card_index":0,"target_index":0},{"type":"play","card_index":99,"target_index":0},{"type":"end_turn"}],"summary":"先打左边，结束回合！"}""", 1, 2);
+    Require(plan.Actions.Length == 2 && plan.Actions[0].Type == "play" && plan.Actions[0].CardIndex == 0 && plan.Actions[1].Type == "end_turn" && plan.Summary.Contains("先打左边"));
+    Require(CoopTurnPlanner.IsCoopCombatCommand("集火左边") && CoopTurnPlanner.IsCoopCombatCommand("到你了"));
+});
 passed += ChatChecks.RunAsync().GetAwaiter().GetResult();
 passed += await ConversationFocusChecks.RunAsync();
 passed += await CommandChecks.RunAsync();

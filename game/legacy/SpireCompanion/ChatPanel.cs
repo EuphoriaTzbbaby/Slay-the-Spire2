@@ -278,6 +278,17 @@ internal sealed partial class ChatPanel : IDisposable
         catch (Exception error) when (error is ProfileVaultException or System.Security.Cryptography.CryptographicException or ArgumentException or IOException or UnauthorizedAccessException or InvalidOperationException or PlatformNotSupportedException or System.Runtime.InteropServices.ExternalException or TypeInitializationException or DllNotFoundException or EntryPointNotFoundException or UriFormatException)
         { info.Text = "删除失败，请检查服务地址和本地档案权限。"; }
     }
+    public Task<CoopTurnPlan> PlanCoopTurnAsync(ChatSettings config, string apiKey, GameSnapshot hostSnapshot,
+        GameSnapshot botSnapshot, string directive, CancellationToken cancellation) =>
+        client.PlanCoopTurnAsync(config, apiKey, hostSnapshot, botSnapshot, directive, cancellation);
+
+    public void SayCoop(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return;
+        SayProactive(text);
+        ReplyReady?.Invoke(text);
+    }
+
     /// <summary>Entry point for text that did not come from the input box (voice input will use this).</summary>
     public bool SubmitExternal(string text)
     {
