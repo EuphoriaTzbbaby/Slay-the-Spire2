@@ -1,5 +1,6 @@
 import asyncio
 import json
+import os
 import struct
 import sys
 import tempfile
@@ -220,7 +221,10 @@ class XiaomianhuaSpeechTests(unittest.IsolatedAsyncioTestCase):
             # Second call is idempotent while owned process is still running.
             self.assertTrue(host.start_background())
             self.assertEqual(len(launched), 1)
-            with patch("os.killpg", side_effect=lambda _pid, _sig: proc.terminate()):
+            if sys.platform != "win32" and hasattr(os, "killpg"):
+                with patch("os.killpg", side_effect=lambda _pid, _sig: proc.terminate()):
+                    host.stop()
+            else:
                 host.stop()
             self.assertTrue(proc.terminated)
             self.assertFalse(host.is_running_owned())
