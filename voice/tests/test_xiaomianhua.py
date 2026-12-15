@@ -221,6 +221,14 @@ class XiaomianhuaSpeechTests(unittest.IsolatedAsyncioTestCase):
             # Second call is idempotent while owned process is still running.
             self.assertTrue(host.start_background())
             self.assertEqual(len(launched), 1)
+            with patch.dict(os.environ, {"PATH": "/usr/bin:/bin", "STEAM_APP_BUNDLE_PATH": "/Applications/Steam.app",
+                                         "SENTRY_GODOT_LIB_PATH": "/tmp/sentry"}):
+                built = host._build_env()
+                self.assertNotIn("STEAM_APP_BUNDLE_PATH", built)
+                self.assertNotIn("SENTRY_GODOT_LIB_PATH", built)
+                if sys.platform == "darwin":
+                    self.assertIn("/opt/homebrew/bin", built["PATH"].split(":"))
+
             if sys.platform != "win32" and hasattr(os, "killpg"):
                 with patch("os.killpg", side_effect=lambda _pid, _sig: proc.terminate()):
                     host.stop()

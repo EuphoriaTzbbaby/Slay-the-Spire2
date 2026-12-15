@@ -140,6 +140,23 @@ class XiaomianhuaServiceHost:
     def is_running_owned(self) -> bool:
         return self._process is not None and self._process.poll() is None
 
+    def _build_env(self) -> dict[str, str]:
+        env = dict(os.environ)
+        for key in list(env):
+            if key.startswith(("STEAM_", "Steam", "DYLD_", "LD_")) or key == "SENTRY_GODOT_LIB_PATH":
+                env.pop(key, None)
+        if sys.platform == "darwin":
+            extra = ["/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin"]
+            current = [p for p in env.get("PATH", "").split(":") if p]
+            merged = []
+            for p in extra + current + ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]:
+                if p not in merged:
+                    merged.append(p)
+            env["PATH"] = ":".join(merged)
+        env["PYTHONUTF8"] = "1"
+        env["PYTHONUNBUFFERED"] = "1"
+        return env
+
     def start_background(self) -> bool:
         if self.service_dir is None or self.is_running_owned():
             return self.is_running_owned()
@@ -154,6 +171,7 @@ class XiaomianhuaServiceHost:
         else:
             kwargs = {
                 "cwd": str(self.service_dir),
+                "env": self._build_env(),
                 "stdin": subprocess.DEVNULL,
                 "stdout": subprocess.DEVNULL,
                 "stderr": subprocess.DEVNULL,
