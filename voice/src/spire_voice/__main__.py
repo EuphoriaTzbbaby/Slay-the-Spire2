@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import os
 import sys
 import urllib.request
 import zipfile
@@ -9,6 +10,7 @@ from pathlib import Path
 
 from .audio import Microphone, SystemSpeech, system_audio_status
 from .common import default_token_file
+from .xiaomianhua import AutoSpeech, DEFAULT_XIAOMIANHUA_URL, XiaomianhuaSpeech
 
 ROOT = Path(__file__).resolve().parents[2]
 MODEL_NAME = "vosk-model-small-cn-0.22"
@@ -41,10 +43,37 @@ def download_model():
     print(f"模型已准备：{DEFAULT_MODEL}")
 
 
+def build_speaker(backend: str, xiaomianhua_url: str, xiaomianhua_dir: Path | None = None):
+    if backend == "system":
+        return SystemSpeech()
+    if backend == "xiaomianhua":
+        return XiaomianhuaSpeech(xiaomianhua_url, service_dir=xiaomianhua_dir)
+    return AutoSpeech(XiaomianhuaSpeech(xiaomianhua_url, service_dir=xiaomianhua_dir), SystemSpeech())
+
+
+async def warmup_speaker(speaker) -> None:
+    warmup = getattr(speaker, "warmup", None)
+    if warmup is not None:
+        await warmup()
+
+
+async def close_speaker(speaker) -> None:
+    close = getattr(speaker, "close", None)
+    if close is not None:
+        await close()
+
+
 async def run(args):
+    tts_backend = getattr(args, "tts_backend", "auto")
+    xiaomianhua_url = getattr(args, "xiaomianhua_url", DEFAULT_XIAOMIANHUA_URL)
+    xiaomianhua_dir = getattr(args, "xiaomianhua_dir", None)
     if args.test_tts:
-        await SystemSpeech().speak("你好，我是你的尖塔搭子。语音播报测试成功。")
-        print("系统播报进程完成；请确认实际听到声音。")
+        speaker = build_speaker(tts_backend, xiaomianhua_url, xiaomianhua_dir)
+        try:
+            await speaker.speak("你好，我是你的尖塔搭子。语音播报测试成功。")
+            print(f"播报完成（后端：{tts_backend}）；请确认实际听到声音。")
+        finally:
+            await close_speaker(speaker)
         return
     if args.list_devices:
         import sounddevice as sd
@@ -84,8 +113,10 @@ async def run(args):
             await asyncio.to_thread(microphone.stop)
     from websockets.asyncio.server import serve
     from .service import VoiceServer
-    server = VoiceServer(args.token_file, microphone, SystemSpeech())
-    print(f"[voice] 会话文件：{args.token_file}（令牌不打印）", flush=True)
+    speaker = build_speaker(tts_backend, xiaomianhua_url, xiaomianhua_dir)
+    await warmup_speaker(speaker)
+    server = VoiceServer(args.token_file, microphone, speaker)
+    print(f"[voice] 会话文件：{args.token_file}（令牌不打印）；TTS 后端：{tts_backend}", flush=True)
     async with serve(server.handler, "127.0.0.1", args.port, max_size=65536):
         print(f"[voice] 已就绪 ws://127.0.0.1:{args.port}；游戏开启语音后才采集。", flush=True)
         try:
@@ -93,14 +124,25 @@ async def run(args):
         finally:
             if server.owner:
                 await server.owner.close()
+            await close_speaker(speaker)
 
 
 def main():
-    parser = argparse.ArgumentParser(description="尖塔本地语音基本调试：Vosk 中文识别 + 系统 TTS")
+    parser = argparse.ArgumentParser(description="尖塔本地语音基本调试：Vosk 中文识别 + 系统/小棉花 TTS")
     parser.add_argument("--port", type=int, default=17860)
     parser.add_argument("--token-file", type=Path, default=default_token_file())
     parser.add_argument("--model", type=Path, default=DEFAULT_MODEL)
     parser.add_argument("--input-device", help="设备编号或名称；默认使用系统输入")
+    default_backend = os.environ.get("SPIRE_VOICE_TTS_BACKEND", "auto")
+    if default_backend not in ("auto", "xiaomianhua", "system"):
+        default_backend = "auto"
+    parser.add_argument("--tts-backend", choices=["auto", "xiaomianhua", "system"], default=default_backend,
+                        help="播报后端：auto（小棉花开着优先用，否则回退系统 TTS）、xiaomianhua 或 system")
+    parser.add_argument("--xiaomianhua-url", default=os.environ.get("SPIRE_VOICE_XIAOMIANHUA_URL", DEFAULT_XIAOMIANHUA_URL),
+                        help="小棉花流式语音 WebSocket 地址")
+    default_dir = os.environ.get("SPIRE_VOICE_XIAOMIANHUA_DIR")
+    parser.add_argument("--xiaomianhua-dir", type=Path, default=Path(default_dir) if default_dir else None,
+                        help="可选：本机 VoiceChat AI 目录，用于在需要时后台按需拉起小棉花后端并在退出时回收")
     parser.add_argument("--managed", action="store_true", help="由游戏管理：父进程标准输入关闭后退出")
     actions = parser.add_mutually_exclusive_group()
     actions.add_argument("--download-model", action="store_true")

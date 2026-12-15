@@ -32,8 +32,15 @@ def build_macos_voice_helper(config):
             'CFBundleVersion': '1', 'LSUIElement': True,
             'NSMicrophoneUsageDescription': '开启语音聊天后，将你的说话在本机转成文字交给游戏；关闭语音即停止采集。',
         }))
+        runner_args = [config['Script'], '--model', config['Model']]
+        if config.get('TtsBackend'):
+            runner_args.extend(['--tts-backend', config['TtsBackend']])
+        if config.get('XiaomianhuaUrl'):
+            runner_args.extend(['--xiaomianhua-url', config['XiaomianhuaUrl']])
+        if config.get('XiaomianhuaDir'):
+            runner_args.extend(['--xiaomianhua-dir', config['XiaomianhuaDir']])
         runner = {'Executable': config['Python'],
-                  'Arguments': [config['Script'], '--model', config['Model']],
+                  'Arguments': runner_args,
                   'WorkingDirectory': str(Path(config['Script']).parent)}
         (contents / 'Resources/runner.json').write_text(json.dumps(runner, ensure_ascii=False), encoding='utf-8')
         subprocess.run(['xcrun', 'clang', '-fobjc-arc', '-fblocks', '-O2',
@@ -71,7 +78,7 @@ def build(data):
         '-c', 'Release', '--', '--inspect-mod', str(GAME / 'SpireCompanion/bin/Release/net9.0/SpireCompanion.dll')])
 
 
-def install(mods):
+def install(mods, tts_backend=None, xiaomianhua_url=None, xiaomianhua_dir=None):
     output = GAME / 'SpireCompanion/bin/Release/net9.0'
     sources = [output / 'SpireCompanion.dll', output / 'SpireCompanion.json', ROOT / 'LICENSE']
     if any(not source.is_file() for source in sources):
@@ -82,8 +89,15 @@ def install(mods):
     launch_config = None
     if python.is_file() and script.is_file() and (model / 'am/final.mdl').is_file():
         launch_config = {'Python': str(python), 'Script': str(script), 'Model': str(model)}
+        helper_config = dict(launch_config)
+        if tts_backend:
+            helper_config['TtsBackend'] = tts_backend
+        if xiaomianhua_url:
+            helper_config['XiaomianhuaUrl'] = xiaomianhua_url
+        if xiaomianhua_dir:
+            helper_config['XiaomianhuaDir'] = str(Path(xiaomianhua_dir).resolve())
         if sys.platform == 'darwin':
-            launch_config['MacApp'] = str(build_macos_voice_helper(dict(launch_config)))
+            launch_config['MacApp'] = str(build_macos_voice_helper(helper_config))
     destination = mods / 'SpireCompanion'
     if destination.exists():
         if not destination.is_dir() or destination.is_symlink():
@@ -135,6 +149,11 @@ def main():
     parser.add_argument('--game-data', type=Path, help='Directory containing sts2.dll and GodotSharp.dll')
     parser.add_argument('--mods-dir', type=Path, help='Game mods directory; Windows requires this option for install')
     parser.add_argument('--no-launch', action='store_true', help='run: build and install without starting the game')
+    parser.add_argument('--tts-backend', choices=['auto', 'xiaomianhua', 'system'], default=None,
+                        help='install/run: local voice TTS backend override (service defaults to auto)')
+    parser.add_argument('--xiaomianhua-url', help='install/run: optional Xiaomianhua WebSocket URL override')
+    parser.add_argument('--xiaomianhua-dir', type=Path,
+                        help='install/run: optional local VoiceChat AI directory for on-demand background launch')
     args = parser.parse_args()
     if shutil.which('dotnet') is None:
         parser.error('Install .NET 9 SDK first.')
@@ -151,14 +170,16 @@ def main():
     if mods is None or not mods.is_dir():
         parser.error('Provide an existing game mods directory with --mods-dir.')
     if args.action == 'install':
-        install(mods)
+        install(mods, tts_backend=args.tts_backend, xiaomianhua_url=args.xiaomianhua_url,
+                xiaomianhua_dir=args.xiaomianhua_dir)
         print('Restart the game, enable SpireCompanion, and press F9. Runtime behavior still requires in-game verification.')
         return 0
     # run: build first, so a broken build never replaces a working install or launches stale code.
     result = build(data)
     if result:
         return result
-    install(mods)
+    install(mods, tts_backend=args.tts_backend, xiaomianhua_url=args.xiaomianhua_url,
+            xiaomianhua_dir=args.xiaomianhua_dir)
     if args.no_launch:
         print('Skipped launching the game (--no-launch).')
         return 0
