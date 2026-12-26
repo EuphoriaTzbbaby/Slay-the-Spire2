@@ -31,8 +31,18 @@ internal sealed class CoopLobby
     public static ulong Guest => ulong.TryParse(Environment.GetEnvironmentVariable("SPIRE_COMPANION_GUEST"), out var id) ? id : 0;
     public static bool Paired => (IsHost || IsBot) && Token.Length >= 32 && Guest > 1;
     public static bool Rehearsal => Paired && Environment.GetEnvironmentVariable("SPIRE_COMPANION_REHEARSAL") == "1";
-    public static string DataDirectory => ProjectSettings.GlobalizePath(Rehearsal
-        ? "user://spire-companion-rehearsal" : "user://spire-companion");
+    public static string DataDirectory
+    {
+        get
+        {
+#if COOP_QA
+            if (Rehearsal && Environment.GetEnvironmentVariable("SPIRE_COOP_TEST_DIR") is { Length: > 0 } root)
+                return Path.Combine(root, "mod");
+#endif
+            return ProjectSettings.GlobalizePath(Rehearsal
+                ? "user://spire-companion-rehearsal" : "user://spire-companion");
+        }
+    }
     public static string Status { get; private set; } = "等待联机";
 
     public static void Start(SceneTree tree)

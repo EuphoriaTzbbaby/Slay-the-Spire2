@@ -45,6 +45,7 @@ internal static class LocalProbe
             {
                 var command = File.ReadAllText(request).Trim();
                 File.Delete(request);
+                if (command == "quit") { MegaCrit.Sts2.Core.Nodes.NGame.Instance?.Quit(); return; }
                 if (command == "state") reply = JsonSerializer.Serialize(GameReader.ReadChoiceSnapshot());
                 else if (!CoopLobby.IsHost || GameReader.PairPlayer() == null || HostAction == null)
                     throw new InvalidOperationException("测试主端未就绪");
@@ -59,6 +60,20 @@ internal static class LocalProbe
 
 internal sealed partial class CompanionPanel
 {
+    private void ConnectTestVoice()
+    {
+        // Fail closed even if a test accidentally toggles QQ without the replay service.
+        if (!CoopLobby.Rehearsal || !CoopLobby.IsHost ||
+            System.Environment.GetEnvironmentVariable("SPIRE_COOP_TEST_DIR") is not { Length: > 0 } root)
+            throw new InvalidOperationException("演练语音缺少隔离目录");
+        using var doc = JsonDocument.Parse(File.ReadAllText(Path.Combine(root, "fixture-session.json")));
+        var port = doc.RootElement.GetProperty("port").GetInt32();
+        var token = doc.RootElement.GetProperty("token").GetString();
+        if (port is < 1024 or > 65535 || string.IsNullOrEmpty(token)) throw new InvalidDataException();
+        voice.Start(port, token);
+        message = "演练中，仅处理预设音频。";
+    }
+
     // Simulate explicit human inputs. All bot commands use the ordinary panel and authenticated client.
     private void BindTestInputs()
     {
@@ -68,6 +83,7 @@ internal sealed partial class CompanionPanel
             {
                 case "act" when !coopAct.Disabled: coopAct.EmitSignal(Button.SignalName.Pressed); break;
                 case "pause" when !coopPause.Disabled: coopPause.EmitSignal(Button.SignalName.Pressed); break;
+                case "listen": voiceListen.EmitSignal(Button.SignalName.Pressed); break;
                 case "chat": panel.Show(); tabs.CurrentTab = 0; break;
                 case "status": panel.Show(); tabs.CurrentTab = 2; break;
                 case "hide": panel.Hide(); break;

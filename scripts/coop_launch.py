@@ -117,6 +117,8 @@ def _launch_instance(role: str, session: dict, windowed: bool, headless: bool) -
     else:
         cmd.append("--fullscreen")
     env = dict(os.environ)
+    if session["rehearsal"] or role == "bot":
+        env.pop("SPIRE_COMPANION_API_KEY", None)
     env.update(SPIRE_COMPANION_ROLE=role, SPIRE_COMPANION_COOP_PORT=str(session['port']),
                SPIRE_COMPANION_SESSION=session['token'], SPIRE_COMPANION_GUEST=session['profiles']['bot'],
                SPIRE_COMPANION_REHEARSAL=str(int(session['rehearsal'])),

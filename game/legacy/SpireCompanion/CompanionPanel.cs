@@ -812,6 +812,9 @@ internal sealed partial class CompanionPanel
         voiceStartingSession = "";
         try
         {
+#if COOP_QA
+            ConnectTestVoice();
+#else
             var directory = CoopLobby.DataDirectory;
             Directory.CreateDirectory(directory);
             var token = Guid.NewGuid().ToString("N");
@@ -822,6 +825,7 @@ internal sealed partial class CompanionPanel
             voice.Start(17860, token, cancel => voiceService.EnsureRunningAsync(17860, sessionPath, cancel));
             message = "正在准备语音聊天，QQ 可随时关闭。";
             GD.Print($"[SpireCompanion] voice_start path={sessionPath}");
+#endif
         }
         catch (Exception error)
         {

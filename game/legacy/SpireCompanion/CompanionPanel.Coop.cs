@@ -78,11 +78,11 @@ internal sealed partial class CompanionPanel
             coopPause.Text = status.Paused ? "恢复" : pauseRequested ? "重试暂停" : "暂停";
             coopOptions.Disabled = !canSend || !(canTurn || options.Any(x => !x.Locked));
             var hint = !status.Online ? "队友未连接" : s == null ? CoopLobby.Status :
-                status.Paused ? "已暂停 · 可手动接管" : status.Busy ? status.LastAction :
+                status.Paused ? "已暂停" : status.Busy ? "行动中" :
                 status.Ended ? "已结束回合" : status.Waiting ? "已跟票" : shared ? "等你投票" :
                 s.Room?.Title ?? (canTurn ? $"能量 {s.Energy} · 待命" : "等待结算");
             coopStatus.Text = s == null ? hint : $"队友  HP {s.Hp}/{s.MaxHp}  ·  {hint}";
-            coopStatus.TooltipText = status.LastAction;
+            coopStatus.TooltipText = status.Paused ? "可在队友窗口手动接管。" + status.LastAction : status.LastAction;
             SetCoopMenu(canTurn, options);
             if (!status.Busy && status.Online && awaitingTurn > 0 && status.Sequence == awaitingTurn && !coopBusy)
             {

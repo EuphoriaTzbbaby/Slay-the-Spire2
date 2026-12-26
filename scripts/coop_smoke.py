@@ -6,6 +6,7 @@ contain the test input driver. Only use a fresh, isolated rehearsal session.
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -266,13 +267,8 @@ class Trial:
         self.event("passed")
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--record", action="store_true", help="仅保存两个测试游戏窗口的画面，不采集桌面和音频")
-    parser.add_argument("--port", type=int, default=launch.DEFAULT_PORT)
-    args = parser.parse_args()
-    if sys.platform != "darwin":
-        parser.error("实机双开检查需要 macOS、本机游戏和 .NET 9")
+@contextmanager
+def rehearsal(args):
     project = launch.ROOT / "game/legacy/SpireCompanion"
     subprocess.run(["dotnet", "build", str(project / "SpireCompanion.csproj"), "-c", "CoopSmoke",
                     "--nologo", "-v:q"], check=True)
@@ -287,10 +283,31 @@ def main():
     launch.main(["pair", "--rehearsal", "--port", str(args.port)])
     trial = Trial(root, args.record)
     try:
-        trial.run()
+        yield trial
     finally:
+        # Ask Godot to free its objects before the launcher's fallback termination.
+        for role in ("bot", "host"):
+            path = root / role
+            if path.is_dir():
+                temp = path / "shutdown"
+                temp.write_text("quit", encoding="utf8")
+                temp.replace(path / "request")
+        deadline = time.monotonic() + 6
+        while time.monotonic() < deadline and any(launch._owned(r, trial.session) for r in ("host", "bot")):
+            time.sleep(.2)
         # Don't touch a new pair the user might have started in the meantime.
         launch.main(["stop"], expected_session=trial.session["token"])
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--record", action="store_true", help="仅保存两个测试游戏窗口的画面，不采集桌面和音频")
+    parser.add_argument("--port", type=int, default=launch.DEFAULT_PORT)
+    args = parser.parse_args()
+    if sys.platform != "darwin":
+        parser.error("实机双开检查需要 macOS、本机游戏和 .NET 9")
+    with rehearsal(args) as trial:
+        trial.run()
 
 
 if __name__ == "__main__":
