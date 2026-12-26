@@ -5,6 +5,13 @@
     <Version>0.1.0</Version><AssemblyName>SpireCompanion</AssemblyName>
     <STS2GameDataDir Condition="'$(STS2GameDataDir)' == '' and $([MSBuild]::IsOSPlatform('OSX'))">$(HOME)/Library/Application Support/Steam/steamapps/common/Slay the Spire 2/SlayTheSpire2.app/Contents/Resources/data_sts2_macos_arm64</STS2GameDataDir>
   </PropertyGroup>
+  <!-- Only the explicit offline integration-test build contains a scripted player. -->
+  <PropertyGroup Condition="'$(Configuration)' == 'CoopSmoke'">
+    <DefineConstants>$(DefineConstants);COOP_QA</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(Configuration)' == 'CoopSmoke'">
+    <Compile Include="../SpireCompanion.CoopSmoke/LocalProbe.cs" Link="Tests/LocalProbe.cs" />
+  </ItemGroup>
   <ItemGroup>
     <!-- Compile the same tested core sources into the Mod: the loader scans types before Initialize. -->
     <Compile Include="../SpireCompanion.Core/*.cs" Link="Core/%(Filename)%(Extension)" />

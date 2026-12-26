@@ -15,14 +15,16 @@ internal static partial class GameReader
     public static bool CanExecuteCommand()
     {
         var manager = RunManager.Instance;
-        return manager.NetService?.IsGameLoading != true && !SolverBridge.Owned && !AdvisorBridge.Owned;
+        return !CoopLobby.Paired && manager.NetService?.IsGameLoading != true && !SolverBridge.Owned && !AdvisorBridge.Owned;
     }
 
     // Supplement only chat's snapshot; do not change the existing automatic decision policy.
-    public static GameSnapshot ReadCommandSnapshot()
+    public static GameSnapshot ReadCommandSnapshot() => AddUiTargets(ReadChoiceSnapshot());
+
+    public static GameSnapshot ReadChoiceSnapshot()
     {
         var snapshot = Read();
-        if (snapshot.Room is not { } room) return AddUiTargets(snapshot);
+        if (snapshot.Room is not { } room) return snapshot;
         var options = room.Options.ToList();
         if (room.Kind == "Reward" && CanSkipReward()) options.Add(new("skip", "跳过卡牌奖励", "不拿牌，继续", false));
         if (room.Kind == "Select" && NOverlayStack.Instance?.Peek() is NCardGridSelectionScreen screen)
@@ -35,7 +37,7 @@ internal static partial class GameReader
                     holder.CardModel == null)).ToList();
             if (CanConfirmSelection()) options.Add(new("confirm", "确认当前选择", "确认界面里已经选中的牌", false));
         }
-        return AddUiTargets(snapshot with { Room = room with { Options = options.ToArray() } });
+        return snapshot with { Room = room with { Options = options.ToArray() } };
     }
 
     private static HashSet<CardModel>? SelectedCards(NCardGridSelectionScreen screen)
@@ -77,7 +79,15 @@ internal static partial class GameReader
         }
         // Reserve before native dispatch. An exception may occur after a click has reached the game.
         record($"已尝试提交「{names}」；请以游戏画面为准，不会自动重试。" );
-        switch (room.Kind)
+        if (!SubmitChoice(room.Kind, id)) return new(false, "当前选项尚不支持执行。");
+        record(receipt);
+        return new(true, receipt);
+    }
+
+    // The solo command gate and paired bot validate separate snapshots before this native dispatch.
+    internal static bool SubmitChoice(string kind, string id)
+    {
+        switch (kind)
         {
             case "Reward" when id == "skip": SkipReward(); break;
             case "Reward": SelectReward(int.Parse(id)); break;
@@ -94,10 +104,10 @@ internal static partial class GameReader
             case "Treasure" when id == "open": OpenTreasure(); break;
             case "Treasure": ClaimTreasureRelic(int.Parse(id)); break;
             case "Select" when id == "confirm": ConfirmSelection(); break;
-            default: return new(false, "当前选项尚不支持执行。" );
+            case "Select": SelectGridCard(int.Parse(id)); break;
+            default: return false;
         }
-        record(receipt);
-        return new(true, receipt);
+        return true;
     }
 
     public static string ConfirmCommandSelection(RoomCommand command, HashSet<ulong> clickedButtons)

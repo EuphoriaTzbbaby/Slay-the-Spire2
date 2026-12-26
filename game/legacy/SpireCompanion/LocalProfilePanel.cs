@@ -9,7 +9,7 @@ internal sealed class LocalProfilePanel : IDisposable
 {
     private sealed record Preference(Guid Id, bool AutoUnlock);
     private sealed record Opened(EncryptedProfileStore.Session Session, string? Warning);
-    private readonly string root = ProjectSettings.GlobalizePath("user://spire-companion");
+    private readonly string root = CoopLobby.DataDirectory;
     private readonly EncryptedProfileStore store;
     private readonly Action<Action> onMain;
     private readonly Action<EncryptedProfileStore.Session?> changed;

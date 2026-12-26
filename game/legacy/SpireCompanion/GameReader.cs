@@ -35,7 +35,6 @@ using MegaCrit.Sts2.Core.Rooms;
 using MegaCrit.Sts2.Core.Nodes.Rewards;
 using MegaCrit.Sts2.Core.Rewards;
 using MegaCrit.Sts2.Core.Nodes.Screens.Map;
-using MegaCrit.Sts2.Core.Rooms;
 using MegaCrit.Sts2.Core.Runs;
 
 namespace SpireCompanion;
@@ -108,25 +107,20 @@ internal static partial class GameReader
         if (!snapshot.CanEndTurn) throw new InvalidOperationException(snapshot.BlockReason);
         var run = RunManager.Instance.DebugOnlyGetState()!;
         Player player = LocalContext.GetMe(run) ?? throw new InvalidOperationException("本地角色已失效");
+        if (CoopLobby.Paired)
+        {
+#if !COOP_QA
+            if (!CoopLobby.IsBot) throw new InvalidOperationException("请在主窗口自行结束回合");
+#endif
+            if (PairPlayer() != player || !CanPairAct(player))
+                throw new InvalidOperationException("队伍或回合已经变化");
+            // PlayerCmd only changes local readiness. Multiplayer must enqueue the network action.
+            var round = CombatManager.Instance.DebugOnlyGetState()!.RoundNumber;
+            RunManager.Instance.ActionQueueSynchronizer.RequestEnqueue(
+                new MegaCrit.Sts2.Core.GameActions.EndPlayerTurnAction(player, round));
+            return;
+        }
         PlayerCmd.EndTurn(player, canBackOut: false);
-    }
-
-    public static string? PlayHandCard(int cardIndex, int targetIndex)
-    {
-        var manager = RunManager.Instance;
-        var run = manager.IsInProgress ? manager.DebugOnlyGetState() : null;
-        var player = run != null ? LocalContext.GetMe(run) : null;
-        var state = CombatManager.Instance.IsInProgress ? CombatManager.Instance.DebugOnlyGetState() : null;
-        if (player == null || state == null || player.PlayerCombatState == null) return null;
-        var cards = player.PlayerCombatState.Hand.Cards;
-        if (cardIndex < 0 || cardIndex >= cards.Count) return null;
-        var card = cards[cardIndex];
-        Creature? target = null;
-        if (targetIndex >= 0 && targetIndex < state.Enemies.Count)
-            target = state.Enemies[targetIndex];
-        else if (card.TargetType == MegaCrit.Sts2.Core.Entities.Cards.TargetType.AnyEnemy && state.Enemies.Count > 0)
-            target = state.Enemies.FirstOrDefault(e => e.IsAlive) ?? state.Enemies[0];
-        return card.TryManualPlay(target) ? Text(card.Title) : null;
     }
 
     /// <summary>

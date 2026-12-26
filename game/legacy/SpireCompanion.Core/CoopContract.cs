@@ -8,7 +8,9 @@ public sealed record CoopAction(string Type, int CardIndex = -1, int TargetIndex
 
 public sealed record CoopTurnPlan(CoopAction[] Actions, string Summary);
 
-public sealed record CoopBotStatus(bool Online, bool Busy, string LastAction, GameSnapshot? Snapshot = null);
+public sealed record CoopBotStatus(bool Online, bool Busy, string LastAction, GameSnapshot? Snapshot = null,
+    string Stamp = "", bool Paused = false, bool Ended = false, bool Shared = false, bool Waiting = false,
+    long Sequence = 0);
 
 public sealed record CoopExecuteResult(bool Ok, int Executed, string Message);
 

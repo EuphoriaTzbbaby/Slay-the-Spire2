@@ -16,12 +16,21 @@ public static class Mod
     private static void StartPanel()
     {
         var tree = (SceneTree)Engine.GetMainLoop();
+        CoopLobby.Start(tree);
+#if COOP_QA
+        LocalProbe.Start(tree);
+#endif
         var role = System.Environment.GetEnvironmentVariable("SPIRE_COMPANION_ROLE");
         if (string.Equals(role, "bot", StringComparison.OrdinalIgnoreCase))
         {
+            if (!CoopLobby.Paired) { GD.PushWarning("[Coop] 会话信息缺失，副端保持手动。"); return; }
             var portText = System.Environment.GetEnvironmentVariable("SPIRE_COMPANION_COOP_PORT");
             var port = int.TryParse(portText, out var parsed) && parsed is > 0 and <= 65535 ? parsed : 17870;
-            Callable.From(() => { _ = new CoopBotHost(tree, port); }).CallDeferred();
+            Callable.From(() =>
+            {
+                try { _ = new CoopBotHost(tree, port); }
+                catch (Exception error) { GD.PushError("[Coop] 启动失败，请手动接管：" + error.Message); }
+            }).CallDeferred();
             GD.Print($"[SpireCompanion] CoopBot 模式初始化：监听 127.0.0.1:{port}。");
             return;
         }

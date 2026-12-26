@@ -278,9 +278,8 @@ internal sealed partial class ChatPanel : IDisposable
         catch (Exception error) when (error is ProfileVaultException or System.Security.Cryptography.CryptographicException or ArgumentException or IOException or UnauthorizedAccessException or InvalidOperationException or PlatformNotSupportedException or System.Runtime.InteropServices.ExternalException or TypeInitializationException or DllNotFoundException or EntryPointNotFoundException or UriFormatException)
         { info.Text = "删除失败，请检查服务地址和本地档案权限。"; }
     }
-    public Task<CoopTurnPlan> PlanCoopTurnAsync(ChatSettings config, string apiKey, GameSnapshot hostSnapshot,
-        GameSnapshot botSnapshot, string directive, CancellationToken cancellation) =>
-        client.PlanCoopTurnAsync(config, apiKey, hostSnapshot, botSnapshot, directive, cancellation);
+    public Action<CoopCue, int>? CoopCommand { get; set; }
+    private bool localCommand;
 
     public void SayCoop(string text)
     {
@@ -295,7 +294,7 @@ internal sealed partial class ChatPanel : IDisposable
         if (disposed || profiles.Busy) return false;
         if (busy) { info.Text = "上一条还在回复，请稍候或先取消。"; return false; }
         Begin(text);
-        return busy;
+        return busy || localCommand;
     }
 
     public bool Busy => busy;
@@ -332,7 +331,7 @@ internal sealed partial class ChatPanel : IDisposable
     {
         if (disposed || profiles.Busy || busy) return false;
         IsSubmittingVoice = true;
-        try { Begin(combinedQuestion, newText); return busy; }
+        try { Begin(combinedQuestion, newText); return busy || localCommand; }
         finally { IsSubmittingVoice = false; }
     }
 
@@ -363,11 +362,21 @@ internal sealed partial class ChatPanel : IDisposable
 
     private void Begin(string text, string? displayedText)
     {
+        localCommand = false;
         if (disposed || busy || profiles.Busy) return;
         text = text.Trim();
         try
         {
             if (text.Length == 0) { info.Text = "请输入消息。"; return; }
+            if (CoopCommand != null && CoopPolicy.Parse(displayedText ?? text) is { Cue: not CoopCue.None } command)
+            {
+                if (displayedText == null) { question.Text = ""; question.ReleaseFocus(); }
+                Append("你", displayedText ?? text);
+                localCommand = true;
+                info.Text = "双人指令只发给队友。";
+                CoopCommand(command.Cue, command.Ordinal);
+                return;
+            }
             var next = FromFields(); _ = next.RequestUri();
             var snapshot = GameReader.ReadCommandSnapshot();
             var apiKey = key.Text;

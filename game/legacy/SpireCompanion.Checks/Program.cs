@@ -149,6 +149,7 @@ Check("CoopTurnPlanner parses valid plays, filters out-of-range indices, and des
     Require(plan.Actions.Length == 2 && plan.Actions[0].Type == "play" && plan.Actions[0].CardIndex == 0 && plan.Actions[1].Type == "end_turn" && plan.Summary.Contains("先打左边"));
     Require(CoopTurnPlanner.IsCoopCombatCommand("集火左边") && CoopTurnPlanner.IsCoopCombatCommand("到你了"));
 });
+passed += CoopChecks.Run();
 passed += ChatChecks.RunAsync().GetAwaiter().GetResult();
 passed += await ConversationFocusChecks.RunAsync();
 passed += await CommandChecks.RunAsync();
