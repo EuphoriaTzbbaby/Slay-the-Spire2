@@ -39,7 +39,7 @@ public sealed class ChatConversation(ChatClient client) : IDisposable
                 if (grounding.Unknown.Length > 0)
                 {
                     // Do not show or remember an answer that names cards outside this screen.
-                    var blocked = $"（这条回答被拦截：模型提到了当前界面没有的卡牌：{string.Join("、", grounding.Unknown)}。请点「分析当前局面」或再问一次。）";
+                    var blocked = $"（这条回答被拦截：提到了当前界面无法确认的名称：{string.Join("、", grounding.Unknown)}。请点「分析当前局面」或再问一次。）";
                     return new(blocked, snapshot.Fingerprint);
                 }
                 history.Add(new(question, text));

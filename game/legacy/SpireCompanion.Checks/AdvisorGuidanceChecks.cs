@@ -129,6 +129,19 @@ internal static class AdvisorGuidanceChecks
         Check(AdvisorGuidance.Preview(live with { Advisor = rec with { TopActions = [new("结束回合", 1)] } })!.Contains("结束本回合"));
         Pass("Natural next-action questions preview one checked live play without a chat model or a click");
 
+        using (var chat = new ChatConversation(offline))
+        {
+            var answer = await chat.AskAsync(Settings, "", "下一步怎么打", live);
+            Check(answer.Text.Contains("先出「打击」") && answer.Text.Contains("目标是「邪教徒」"));
+            Check(chat.Last?.Answer == answer.Text);
+        }
+        Check(AnswerGrounding.Check("先出「邪教徒」。", live).Unknown.SequenceEqual(["邪教徒"]));
+        Check(AnswerGrounding.Check("先出「打击」，目标是「邪教徒」。",
+            live with { Enemies = [live.Enemies[0] with { Hp = 0 }] }).Unknown.SequenceEqual(["邪教徒"]));
+        Check(AnswerGrounding.Check("目标是「小啃兽」。", live).Unknown.SequenceEqual(["小啃兽"]));
+        Check(AnswerGrounding.Check("先出「灰烬打击」。", live).Unknown.SequenceEqual(["灰烬打击"]));
+        Pass("The complete conversation accepts living attack targets without turning enemies or partial names into cards");
+
         var clicks = new List<string>();
         Task<string> Pick(string text, GameSnapshot s) => offline.AskAsync(Settings, "", text, s, [], default,
             actions: new RoomCommandSession(s, (command, record, _) => {
