@@ -56,7 +56,7 @@ internal static class TeamDialogueChecks
             && (await Ask("队友下一步怎么打", fighting)).Contains("先出") &&
             (await Ask("队友下一步怎么打", fighting with { Paused = true })).Contains("暂停"));
         Check("offline does not substitute the host", (await Ask("队友奖励有哪些", status with { Online = false })).Contains("读不到"));
-        var receipt = new CoopChoiceReceipt(guest, guest.Room.Options[0]);
+        var receipt = new ChoiceReceipt(guest, guest.Room.Options[0]);
         Check("a specific card must enter the correct deck",
             receipt.Observe(guest with { Gold = 120, Teammates = [] }) == null &&
             receipt.Observe(guest with { Room = null, Deck = [.. guest.Deck, new(1, "other", "杂耍", "1", false)] }) == null &&

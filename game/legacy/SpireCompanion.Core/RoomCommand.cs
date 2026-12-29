@@ -35,7 +35,10 @@ public sealed record RoomCommand(GameSnapshot Snapshot, string[] Ids)
     public string? ValidateCurrent(GameSnapshot current, bool available)
     {
         if (!available || !CanOffer(current)) return "当前游戏或目标控件不可操作。";
-        if (Snapshot.Fingerprint != current.Fingerprint) return "界面或选项已变化，这条指令未执行；请根据新界面重新下达指令。";
+        var same = Ids.Any(id => id.StartsWith("ui:", StringComparison.Ordinal))
+            ? Snapshot.Fingerprint == current.Fingerprint
+            : ReplyFreshness.Same(Snapshot, current);
+        if (!same) return "界面或选项已变化，这条指令未执行；请根据新界面重新下达指令。";
         return null;
     }
 
@@ -58,6 +61,8 @@ public sealed record RoomCommand(GameSnapshot Snapshot, string[] Ids)
     /// <summary>Only explicit imperatives expose the action tool. Advice and quoted examples remain read-only.</summary>
     public static bool IsRequested(string text)
     {
+        // Only the local single-step handler may interpret a step. Never forward a near miss to a generic click.
+        if (Regex.IsMatch(text, "走一步|单步执行|执行一步")) return false;
         const string verbs = "(?:选择|选|挑|拿|买|购买|升级|删|移除|变换|休息|锻造|走|前进|离开|跳过|领取|打开|关闭|确认|点击|点|决定|处理|执行|进入|返回|退出|开始|继续|进行游戏|调高|调低)";
         if (Regex.IsMatch(text, "(?:只|仅).{0,5}(?:分析|建议|解释|回答)|(?:不要|别|先别|不用).{0,4}(?:操作|帮我|替我|" + verbs + ")|(?:帮我|替我)\\s*(?:别|不要|不用)|假如|假设|举例|这句话|翻译|复述|以后|下次")) return false;
         const string questions = "怎么|如何|应该|要不要|值不值得|为什么|选哪|买哪|买什么|选什么|走哪|去哪里|好不好|是否|有没有";

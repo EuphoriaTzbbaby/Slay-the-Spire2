@@ -287,7 +287,7 @@ internal static partial class GameReader
         if (screen is { IsOpen: true } && TravelableNodes(screen) is { Count: > 0 } travelable)
             return new RoomView("Map", "地图", "选择下一层路线",
                 travelable.Select((node, index) => new RoomOptionView(index.ToString(),
-                    PointName(node.Point!.PointType), $"第 {node.Point.coord.col} 列", false)).ToArray())
+                    PointName(node.Point!.PointType), $"第 {node.Point.coord.row + 1} 行，第 {node.Point.coord.col + 1} 列", false)).ToArray())
                 { Id = ScreenId(screen) };
         var point = run.CurrentMapPoint ?? run.Map?.StartingMapPoint;
         var options = point?.Children.OrderBy(child => child.PointType.ToString())

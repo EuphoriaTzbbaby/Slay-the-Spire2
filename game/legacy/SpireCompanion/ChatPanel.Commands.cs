@@ -59,6 +59,22 @@ internal sealed partial class ChatPanel
                 Record(unconfirmed);
                 return new(true, unconfirmed);
             }
+            if (result.Submitted && command.Snapshot.Room is { Kind: "Reward" or "Relic" or "Rewards" } room)
+            {
+                var option = room.Options.Single(o => o.Id == command.Ids[0]);
+                var receipt = new ChoiceReceipt(command.Snapshot, option);
+                for (int i = 0; i < 30; i++)
+                {
+                    await Task.Delay(100, token).ConfigureAwait(false);
+                    var observed = await CommandOnMainAsync(number, () => receipt.Observe(GameReader.Read()), token).ConfigureAwait(false);
+                    if (observed == null) continue;
+                    Record(observed);
+                    return new(true, observed);
+                }
+                var pending = $"已提交「{option.Name}」，暂未确认结算，请查看游戏画面。不会重复点击。";
+                Record(pending);
+                return new(true, pending);
+            }
             if (!result.Submitted || command.Snapshot.Room?.Kind != "Select" || command.Ids[0] == "confirm") return result;
             var clicked = new HashSet<ulong>();
             for (int step = 0; step < 15; step++)

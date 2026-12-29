@@ -40,7 +40,7 @@ git submodule update --init --recursive
 
 ## 当前状态
 
-正式 C# 工程在 [game/legacy/](game/legacy/README.md)。单人模式读取当前牌局，对接可选的 SpireAdvisor / SpireNet 推荐、单步和自动爬塔。没有加载 SpireAdvisor 时可使用 CombatSolver 战斗桥接。输入“现在能选哪些牌”可以核对奖励，说“帮我选第二张”只操作一次。
+正式 C# 工程在 [game/legacy/](game/legacy/README.md)。单人模式读取当前牌局，对接可选的 SpireAdvisor / SpireNet 推荐、单步和自动爬塔。没有加载 SpireAdvisor 时可使用 CombatSolver 战斗桥接。输入“现在能选哪些牌”可以核对奖励，说“帮我选第二张”会核对入组结果。单人对局里说“走一步”只执行一次 SpireNet 首选动作。
 
 语音基本调试版已加入三种交流模式：**文字→文字、语音→文字、语音→语音（保留文字）**，游戏启动时默认关麦。双击 Q 会按需启动语音服务，默认开启语音回复。可在设置改为只回文字。再次双击 Q 关闭收音，每句停顿后自动接收下一句，日常不需要终端。开发机首次 `python3 scripts/voice_dev.py setup` 后重新安装 Mod，自动配置本机入口；面向玩家的包须附带同平台语音运行时及模型，Windows 包通过 `package_release.py --voice-runtime` 纳入。现有纯文字包不具备独立语音组件。Windows 音频与完整玩家安装包仍待实机验收，详见 [voice/README.md](voice/README.md)。
 

@@ -29,7 +29,8 @@ internal static class AdvisorGuidanceChecks
 
         var status = new AdvisorStatus(true, true, false, "", rec);
         Check(!AdvisorGuidance.CanStep(status, reward));
-        Check(AdvisorGuidance.CanStep(status with { Current = aligned }, reward));
+        Check(!AdvisorGuidance.CanStep(status with { Current = aligned }, reward));
+        Check(AdvisorGuidance.CanStep(status with { Current = rec with { TopActions = [rec.TopActions[1]] } }, reward));
         Check(!AdvisorGuidance.CanStep(status with { Current = aligned! with { FirstRowKnown = false } }, reward));
         Check(!AdvisorGuidance.CanStep(status with { Current = aligned, AutoPlay = true }, reward));
         Check(!AdvisorGuidance.CanStep(status with { Current = aligned, Connected = false }, reward));
@@ -37,6 +38,7 @@ internal static class AdvisorGuidanceChecks
             Energy = 2, Cards = [new(0, "strike", "打击", "1", false)], Enemies = [new(0, "cult", "邪教徒", 5, 10, 0)] };
         var attack = status with { Current = rec with { TopActions = [new("打出 打击 → 邪教徒", .7)] } };
         Check(AdvisorGuidance.CanStep(attack, combat));
+        Check(AdvisorGuidance.ForSnapshot(combat with { CanEndTurn = false, Advisor = attack.Current }) == null);
         Check(!AdvisorGuidance.CanStep(attack, combat with { Enemies = [] }));
         Check(!AdvisorGuidance.CanStep(attack, combat with { Hand = ["灰烬打击"] }));
         FakeAdvisorEntry.Reset();
@@ -52,6 +54,57 @@ internal static class AdvisorGuidanceChecks
         Check(!ReplyFreshness.Same(reward, reward with { Room = reward.Room with { Id = "r2" } }));
         Pass("Async probability changes neither invalidate a reply nor acknowledge a click; new items or visits do");
 
+        Check(new[] { "走一步", "帮我走一步", "小棉花，走一步！", "SpireNet 走一步", "请按推荐执行一步" }.All(AdvisorGuidance.RequestsStep));
+        foreach (var text in new[] { "走一步？", "帮我走一步好吗", "不要走一步", "走一步再结束", "你觉得走一步怎么样" })
+            Check(!AdvisorGuidance.RequestsStep(text) && !RoomCommand.IsRequested(text));
+        var step = AdvisorGuidance.PrepareStep(attack, combat)!;
+        Check(step.Observe(combat with { Energy = 1 }) == null);
+        Check(step.Observe(combat with { Hand = [], CombatTurn = "3:Enemy" }) == null);
+        Check(step.Observe(combat with { Hand = [], Energy = 1 })!.Contains("「打击」"));
+        var end = AdvisorGuidance.PrepareStep(attack with { Current = rec with { TopActions = [new("结束回合", .9)] } },
+            combat with { Hand = [], Cards = [] })!;
+        Check(end.Observe(combat) == null && end.Observe(combat with { CombatTurn = "2:Enemy" }) != null);
+        Pass("One-step commands are exact, verify a specific card or a turn transition, and never trigger generic clicks");
+
+        var loot = reward with { Room = new("Rewards", "奖励", "", [
+            new("0", "金币 18", "", false), new("1", "卡牌奖励", "", false),
+            new("proceed", "离开奖励（继续）", "剩余奖励将放弃", false)]),
+            Advisor = rec with { TopActions = [new("领取 卡牌奖励", .6), new("领取 18 金币", .3),
+                new("领取 180 金币", .08), new("继续 (放弃剩余奖励)", .02)] } };
+        Check(AdvisorGuidance.ForSnapshot(loot)?.TopActions.Select(a => a.Label)
+            .SequenceEqual(["卡牌奖励", "金币 18", "离开奖励（继续）"]) == true);
+        var node = new RoomOptionView("0", "小怪", "第 1 行，第 4 列", false);
+        var route = reward with { Room = new("Map", "地图", "", [node]),
+            Advisor = rec with { TopActions = [new("路线 唯一 · 普通怪（第1行）", 1)] } };
+        Check(AdvisorGuidance.ForSnapshot(route)?.TopActions.Single().Label == "小怪");
+        Check(AdvisorGuidance.ForSnapshot(route with { Room = route.Room with { Options = [node, node with { Id = "1" }] } }) == null);
+        Check(AdvisorGuidance.ForSnapshot(route with { Room = route.Room with { Options = [node with { Detail = "第 11 行" }] } }) == null);
+        Pass("Captured SpireNet map, loot and proceed rows match real game names, amounts and coordinates");
+
+        var movedUi = reward with { Room = reward.Room with { Options = [.. options[..^1], options[^1] with { Id = "ui:9" }] } };
+        Check(new RoomCommand(reward, ["1"]).ValidateCurrent(movedUi, true) == null);
+        Check(new RoomCommand(reward, ["ui:8"]).ValidateCurrent(movedUi, true) != null);
+        Check(new RoomCommand(reward, ["1"]).ValidateCurrent(movedUi with { Gold = 0 }, true) != null);
+        var receipt = new ChoiceReceipt(reward, options[1]);
+        Check(receipt.Observe(movedUi) == null && receipt.Observe(reward with { Room = null }) == null);
+        Check(receipt.Observe(reward with { Room = null, Deck = [new(0, "wall", "血墙", "2", false)] }) == "「血墙」已加入牌组。");
+        Check(new ChoiceReceipt(loot, loot.Room.Options[0]).Observe(loot with { Gold = 112 })!.Contains("112"));
+        Check(new ChoiceReceipt(loot, loot.Room.Options[1]).Observe(loot with { Gold = 112 }) == null);
+        Check(new ChoiceReceipt(reward, options[3]).Observe(movedUi) == null);
+        Pass("Native reward clicks ignore disposable UI changes but receipts require the named item on the player's side");
+
+        var plan = new RunPlan();
+        Check(!plan.UpdateFrom("这局胜率多少") && !plan.UpdateFrom("本局需要防守吗？") && plan.Describe() == "");
+        Check(plan.UpdateFrom("这局走力量流，优先拿血墙"));
+        Check(UserDirective.PinTarget("以后帮我选择血墙") == "血墙");
+        Check(UserDirective.NamedPreference(reward.Room, "我想要血墙") == "血墙");
+        foreach (var text in new[] { "这局要选血墙吗", "别选血墙", "不要选血墙", "帮我分析怎样选血墙", "我不想买血墙" })
+            Check(UserDirective.PinTarget(text) == "" && UserDirective.NamedPreference(reward.Room, text) == "");
+        Check(UserDirective.UniqueOption(reward.Room, "打击") == null);
+        Check(UserDirective.UniqueOption(reward.Room, "杂耍") == null);
+        Check(UserDirective.UniqueOption(reward.Room with { Options = [options[1], options[1] with { Id = "3" }] }, "血墙") == null);
+        Pass("Questions, negations, locked or similarly named cards cannot become a future click");
+
         using var offline = new ChatClient(new RejectNetwork());
         Task<string> Ask(GameSnapshot s, string q) => offline.AskAsync(Settings, "", q, s, [], default);
         Check((await Ask(combat, "我现在有几张手牌？")).Contains("1 张"));
@@ -59,7 +112,8 @@ internal static class AdvisorGuidanceChecks
         Check((await Ask(reward, "当前第几层")).Contains("4"));
         Check((await Ask(reward, "这局胜率多少")).Contains("81.0%"));
         Check((await Ask(reward, "SpireNet推荐哪张")).Contains("血墙(37.0%)"));
-        Check((await Ask(reward, "现在能选哪些牌？")).Contains("灰烬打击"));
+        var list = await Ask(reward, "现在能选哪些牌？");
+        Check(list.Contains("灰烬打击") && list.Contains("跳过卡牌奖励") && !list.Contains("4. "));
         Check(LocalReadout.Answer(reward, "我的手牌怎么打") == null);
         Pass("Short factual questions use native values without requesting a network model");
 

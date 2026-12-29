@@ -16,7 +16,7 @@ internal sealed class CoopRunner
     private CoopCue cue;
     private string last = "等待双人开局", turn = "", voted = "";
     private long sequence, received;
-    private CoopChoiceReceipt? choice;
+    private ChoiceReceipt? choice;
     private string stepStamp = "";
     private ulong next, deadline;
     private bool Busy => cue != CoopCue.None;

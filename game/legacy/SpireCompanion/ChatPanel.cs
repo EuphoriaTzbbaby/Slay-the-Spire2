@@ -278,13 +278,15 @@ internal sealed partial class ChatPanel : IDisposable
         catch (Exception error) when (error is ProfileVaultException or System.Security.Cryptography.CryptographicException or ArgumentException or IOException or UnauthorizedAccessException or InvalidOperationException or PlatformNotSupportedException or System.Runtime.InteropServices.ExternalException or TypeInitializationException or DllNotFoundException or EntryPointNotFoundException or UriFormatException)
         { info.Text = "删除失败，请检查服务地址和本地档案权限。"; }
     }
+    public Action? SingleStep { get; set; }
+    public Func<bool>? StepPending { get; set; }
     public Action<CoopCue, string>? CoopCommand { get; set; }
     public Func<CoopBotStatus>? DisplayedCoop { get; set; }
     public Func<Task<CoopBotStatus>>? ReadCoop { get; set; }
     private CancellationTokenSource? coopRead;
     private bool localCommand;
 
-    public void SayCoop(string text)
+    public void SayLocal(string text)
     {
         if (string.IsNullOrWhiteSpace(text)) return;
         SayProactive(text);
@@ -372,6 +374,21 @@ internal sealed partial class ChatPanel : IDisposable
         try
         {
             if (text.Length == 0) { info.Text = "请输入消息。"; return; }
+            if (SingleStep != null && AdvisorGuidance.RequestsStep(displayedText ?? text))
+            {
+                if (displayedText == null) { question.Text = ""; question.ReleaseFocus(); }
+                Append("你", displayedText ?? text);
+                Interrupted?.Invoke();
+                localCommand = true;
+                info.Text = "单步只尝试一次，完成后等你的下一条指令。";
+                SingleStep();
+                return;
+            }
+            if (StepPending?.Invoke() == true && RoomCommand.IsRequested(text))
+            {
+                info.Text = "上一步还在结算，本条指令未执行。";
+                return;
+            }
             if (CoopCommand != null && ReadCoop != null && DisplayedCoop != null &&
                 CoopDialogue.Route(displayedText ?? text, DisplayedCoop()) is { } team)
             {
@@ -379,7 +396,7 @@ internal sealed partial class ChatPanel : IDisposable
                 Append("你", displayedText ?? text);
                 Interrupted?.Invoke();
                 localCommand = true;
-                if (team.Refusal.Length > 0) { info.Text = "未执行队友操作。"; SayCoop(team.Refusal); }
+                if (team.Refusal.Length > 0) { info.Text = "未执行队友操作。"; SayLocal(team.Refusal); }
                 else if (team.Cue != CoopCue.None)
                 {
                     info.Text = "双人指令只发给队友。";
@@ -398,7 +415,8 @@ internal sealed partial class ChatPanel : IDisposable
                 }
                 return;
             }
-            var next = FromFields(); _ = next.RequestUri();
+            // Factual readouts and named actions are local. Validate the endpoint only when sending a request.
+            var next = FromFields();
             var snapshot = GameReader.ReadCommandSnapshot();
             var apiKey = key.Text;
             int number = ++requestNumber;
@@ -438,7 +456,7 @@ internal sealed partial class ChatPanel : IDisposable
             runningQuestion = "";
             if (number != requestNumber || result.Length == 0) { info.Text = "已停止读取队友状态。"; return; }
             info.Text = "已读取队友状态，没有执行操作。";
-            SayCoop("队友：" + result);
+            SayLocal("队友：" + result);
         });
     }
 

@@ -52,7 +52,7 @@ public static class LocalReadout
             var pick = options.First(o => GameText.Plain(o.Name) == rec.TopActions[0].Label);
             return CurrentChoiceAdvice.Render(options, System.Text.Json.JsonSerializer.Serialize(new { id = pick.Id }), brief, rec);
         }
-        return $"当前{GameText.Plain(s.Room!.Title)}：" + string.Join("、", options.Select((o, i) =>
-            $"{i + 1}. {GameText.Plain(o.Name)}{(o.Locked ? "（不可选）" : "")}")) + "。";
+        return $"当前{GameText.Plain(s.Room!.Title)}：" + string.Join("、", CurrentChoiceAdvice.DisplayRows(options).Select(row =>
+            $"{row.Prefix}{GameText.Plain(row.Option.Name)}{(row.Option.Locked ? "（不可选）" : "")}")) + "。";
     }
 }

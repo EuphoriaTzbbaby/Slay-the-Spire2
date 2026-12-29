@@ -36,6 +36,6 @@ public static class Mod
         }
         // A Func<> return value would be marshalled to Variant and throw: the panel is a Node, not a Variant.
         Callable.From(() => { _ = new CompanionPanel(tree); }).CallDeferred();
-        GD.Print("[SpireCompanion] 初始化：只读建议模式，F9 显示/隐藏窗口。");
+        GD.Print("[SpireCompanion] 初始化完成，F9 显示或隐藏窗口，双击 Q 开关语音。");
     }
 }

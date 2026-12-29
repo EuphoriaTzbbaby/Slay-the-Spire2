@@ -205,7 +205,7 @@ internal sealed partial class CompanionPanel
         solverStart.Pressed += StartSolver;
         UiStyle.Primary(solverStart); UiStyle.Size(solverStart, 44);
         controlCard.AddChild(solverStart);
-        advisorStep = new Button { Text = "SpireNet 走一步（Top-1）", Visible = false };
+        advisorStep = new Button { Text = "SpireNet 走一步", Visible = false };
         advisorStep.Pressed += StepAdvisorOnce;
         UiStyle.Secondary(advisorStep); UiStyle.Size(advisorStep, 42);
         controlCard.AddChild(advisorStep);
@@ -295,6 +295,11 @@ internal sealed partial class CompanionPanel
             chat.CoopCommand = IssueCoop;
             chat.DisplayedCoop = () => lastCoop;
             chat.ReadCoop = coop.GetStatusAsync;
+        }
+        else
+        {
+            chat.SingleStep = StepAdvisorOnce;
+            chat.StepPending = () => pendingStep != null;
         }
         chat.InterruptSpeech += () => _ = StopPlaybackForInputAsync();
         chat.PlanProvider = () => plan.Describe();
@@ -696,6 +701,13 @@ internal sealed partial class CompanionPanel
 
     private void ToggleAuto()
     {
+        if (!autoEnabled && (pendingStep != null || GameReader.OtherControllerActive))
+        {
+            chat.Notify("请先等待当前操作完成，或暂停已有接管。");
+            return;
+        }
+        AdvisorBridge.ForgetPause();
+        autoSuspended = false;
         autoEnabled = !autoEnabled;
         autoToggle.Text = autoEnabled ? "局外自动操作：开" : "局外自动操作：关";
         message = autoEnabled
@@ -1015,18 +1027,34 @@ internal sealed partial class CompanionPanel
     {
         if (!voiceEnabled || !voiceChatActive) return;
         var handled = true;
+        var refusal = "这条语音口令当前不可执行，请检查自动开关或战斗状态。";
         switch (intent)
         {
             case "pause":
+                pendingStep = null;
                 chat.Cancel();
                 if (autoEnabled) SuspendAuto("语音：已暂停自动操作，说「恢复」继续。");
                 if (CoopLobby.Paired) IssueCoop(CoopCue.Pause);
-                if (AdvisorBridge.Status().AutoPlay) { try { AdvisorBridge.StopOwned(); } catch (Exception e) { GD.PushError($"[SpireCompanion] voice_stop_advisor: {e}"); } }
+                if (!CoopLobby.Paired && AdvisorBridge.Status().AutoPlay)
+                {
+                    try
+                    {
+                        AdvisorBridge.Pause();
+                        chat.Notify(AdvisorBridge.CanResume ? "SpireNet 已暂停，说「恢复」继续本局。" : "SpireNet 已停止。");
+                    }
+                    catch (Exception e) { refusal = "SpireNet 暂停未确认，请查看开关。"; handled = false; GD.PushError($"[SpireCompanion] voice_stop_advisor: {e}"); }
+                }
                 if (SolverBridge.Owned) { solverSuspended = true; try { SolverBridge.StopOwned(); } catch (Exception e) { GD.PushError($"[SpireCompanion] voice_stop_solver: {e}"); } }
                 break;
             case "resume":
                 if (CoopLobby.Paired) { IssueCoop(CoopCue.Resume); break; }
-                handled = autoEnabled;
+                if (AdvisorBridge.CanResume)
+                {
+                    try { BeginAdvisorPlay(); chat.Notify("语音：SpireNet 已恢复本局接管。"); }
+                    catch (Exception error) { refusal = error.Message; handled = false; }
+                    break;
+                }
+                handled = autoEnabled && pendingStep == null;
                 if (handled) { ResumeAuto(); chat.Notify("语音：已恢复自动执行。"); }
                 break;
             case "handoff":
@@ -1037,8 +1065,8 @@ internal sealed partial class CompanionPanel
                 }
                 else if (AdvisorBridge.Available)
                 {
-                    try { StopAuto(); AdvisorBridge.StartAutoPlay(); handled = true; chat.Notify("语音：已交给 SpireNet 自动接管，说「暂停」可随时停止。"); }
-                    catch (Exception error) { GD.PushWarning($"[SpireCompanion] voice_advisor_handoff: {error.Message}"); handled = false; }
+                    try { BeginAdvisorPlay(); chat.Notify("语音：已交给 SpireNet 自动接管，说「暂停」可随时停止。"); }
+                    catch (Exception error) { refusal = error.Message; GD.PushWarning($"[SpireCompanion] voice_advisor_handoff: {error.Message}"); handled = false; }
                 }
                 else
                 {
@@ -1049,7 +1077,7 @@ internal sealed partial class CompanionPanel
             default: handled = false; break;
         }
         _ = voice.AckAsync(inputId, handled ? "accepted" : "ignored");
-        if (!handled) chat.Notify("这条语音口令当前不可执行，请检查自动开关或战斗状态。");
+        if (!handled) chat.SayLocal(refusal);
         GD.Print($"[SpireCompanion] voice_intent intent={intent} handled={handled}");
     }
 
@@ -1102,7 +1130,7 @@ internal sealed partial class CompanionPanel
     /// <summary>Auto mode only ever acts on an executable screen, one decision per observed state.</summary>
     private void AutoStep(GameSnapshot next)
     {
-        if (!autoEnabled || autoSuspended || chat.Busy) return;
+        if (!autoEnabled || autoSuspended || chat.Busy || pendingStep != null) return;
         if (GameReader.OtherControllerActive)
         {
             if (autoPending.Length > 0 || pendingShopId.Length > 0)
@@ -1297,7 +1325,7 @@ internal sealed partial class CompanionPanel
     private void ApplyAuto(GameSnapshot snapshot, string[] ids, string reason)
     {
         autoPending = "";
-        if (!autoEnabled || autoSuspended || chat.Busy) return;
+        if (!autoEnabled || autoSuspended || chat.Busy || pendingStep != null) return;
         var id = ids.Length > 0 ? ids[0] : null;
         if (id == null)
         {
@@ -1644,7 +1672,8 @@ internal sealed partial class CompanionPanel
 
     private void NoteDirective(string text, bool immediate)
     {
-        if (immediate) { pinnedName = lastDirective = ""; return; }
+        if (immediate || RoomCommand.IsRequested(text)) { pinnedName = lastDirective = ""; return; }
+        if (UserDirective.IsQuestion(text)) return;
         lastDirective = text.Length > 80 ? text[..80] : text;
         if (plan.UpdateFrom(text))
         {
@@ -1654,39 +1683,16 @@ internal sealed partial class CompanionPanel
             SavePlan();
             GD.Print($"[SpireCompanion] plan_update {described}");
         }
+        if (UserDirective.IsNegative(text)) { pinnedName = ""; return; }
         var target = UserDirective.PinTarget(text);
-        var source = "verb";
         if (target.Length == 0)
-        {
-            // If the player just names an option on this screen ("重锤"), pin it directly.
-            try
-            {
-                var room = GameReader.Read().Room;
-                var desire = text.Contains('选') || text.Contains('拿') || text.Contains('买') || text.Contains('要') ||
-                    text.Contains('想') || text.Contains('就') || text.Contains("一定") || text.Contains("必须") || text.Contains("听我的");
-                if (room != null)
-                {
-                    foreach (var option in room.Options)
-                    {
-                        if (option.Name.Length < 2 || !text.Contains(option.Name, StringComparison.Ordinal)) continue;
-                        if (!desire && text.Trim() != option.Name) continue;
-                        if (text.Contains("别" + option.Name, StringComparison.Ordinal) ||
-                            text.Contains("不要" + option.Name, StringComparison.Ordinal) ||
-                            text.Contains("不选" + option.Name, StringComparison.Ordinal)) continue;
-                        target = option.Name;
-                        source = "option";
-                        break;
-                    }
-                }
-            }
-            catch { }
-        }
+            target = UserDirective.NamedPreference(GameReader.Read().Room, text);
         if (target.Length == 0) return;
         pinnedName = target;
         pinnedAt = Time.GetTicksMsec() / 1000.0;
         if (plan.AddPreference(pinnedName)) { SavePlan(); UpdatePlanLabel(); }
         chat.Notify($"已记住：下一屏优先选「{pinnedName}」，并计入本局偏好；恢复自动执行后生效。");
-        GD.Print($"[SpireCompanion] directive pin={pinnedName} source={source} text={text}");
+        GD.Print($"[SpireCompanion] directive pin={pinnedName}");
     }
 
     /// <summary>Apply a pinned instruction deterministically instead of asking the model again.</summary>
@@ -1695,8 +1701,7 @@ internal sealed partial class CompanionPanel
         if (pinnedName.Length == 0) return false;
         if (Time.GetTicksMsec() / 1000.0 - pinnedAt > 180) { pinnedName = ""; return false; }
         if (!ExecutableKinds.Contains(room.Kind)) return false;
-        var option = room.Options.FirstOrDefault(candidate => !candidate.Locked &&
-            (candidate.Name.Contains(pinnedName) || pinnedName.Contains(candidate.Name)));
+        var option = UserDirective.UniqueOption(room, pinnedName);
         if (option == null) return false;
         var name = option.Name;
         pinnedName = "";
@@ -1714,7 +1719,11 @@ internal sealed partial class CompanionPanel
         {
             if (AdvisorBridge.Status().AutoPlay)
             {
-                try { AdvisorBridge.StopOwned(); message = "快捷键 WW：已停止 SpireNet 自动爬塔。"; }
+                try
+                {
+                    AdvisorBridge.Pause();
+                    message = AdvisorBridge.CanResume ? "SpireNet 已暂停，再双击 W 恢复本局。" : "已停止 SpireNet 自动爬塔。";
+                }
                 catch (Exception error) { message = "SpireNet 停止未确认，请手动停止。"; GD.PushError($"[SpireCompanion] hotkey_advisor_stop: {error}"); }
                 chat.Notify(message);
                 GD.Print("[SpireCompanion] hotkey_toggle action=advisor_stop");
@@ -1727,6 +1736,14 @@ internal sealed partial class CompanionPanel
                 catch (Exception error) { message = "求解器停止未确认，请手动停止。"; GD.PushError($"[SpireCompanion] hotkey_solver_stop: {error}"); }
                 chat.Notify(message);
                 GD.Print("[SpireCompanion] hotkey_toggle action=solver_stop");
+                return;
+            }
+            if (pendingStep != null) { chat.Notify("上一步还在结算，没有开启自动。"); return; }
+            if (AdvisorBridge.CanResume)
+            {
+                try { BeginAdvisorPlay(); message = "已恢复 SpireNet 本局接管。"; }
+                catch (Exception error) { message = error.Message; }
+                chat.Notify(message);
                 return;
             }
             // Off -> on: the shortcut should always do something useful.
@@ -1773,6 +1790,7 @@ internal sealed partial class CompanionPanel
 
     private void PauseAll()
     {
+        pendingStep = null;
         solverSuspended = true;
         StopAuto();
         chat.Cancel();
@@ -1801,8 +1819,7 @@ internal sealed partial class CompanionPanel
                 }
                 else
                 {
-                    StopAuto();
-                    AdvisorBridge.StartAutoPlay();
+                    BeginAdvisorPlay();
                     message = "已交给 SpireNet 全自动接管（战斗 + 局外）；暂停按钮或双击 W 可随时停止。";
                 }
             }
@@ -1823,22 +1840,63 @@ internal sealed partial class CompanionPanel
         Refresh();
     }
 
+    private AdvisorStep? pendingStep;
+    private ulong stepDeadline;
+
+    private void BeginAdvisorPlay()
+    {
+        if (pendingStep != null || chat.Busy) throw new InvalidOperationException("请等这一步处理完，再交给 SpireNet。");
+        // Changing the local auto switch must happen only after the advisor has actually accepted control.
+        AdvisorBridge.StartAutoPlay();
+        StopAuto();
+    }
+
     private void StepAdvisorOnce()
     {
         try
         {
-            if (chat.Busy || !GameReader.CanExecuteCommand() || !AdvisorGuidance.CanStep(AdvisorBridge.Status(), GameReader.Read()))
-                throw new InvalidOperationException("当前没有匹配的推荐或已有接管，请先暂停并等待界面就绪。");
-            SuspendAuto("单步操作已暂停局外自动。");
-            var clicked = AdvisorBridge.StepOnce();
-            message = clicked ? "已提交 SpireNet 单步动作，请查看游戏结算。" : "当前界面暂无可执行的 SpireNet 推荐动作。";
+            if (pendingStep != null) message = "上一步还在结算，没有重复操作。";
+            else if (!GameReader.SoloReady) message = "请先进入单人对局，等待游戏就绪。";
+            else if (chat.Busy || !GameReader.CanExecuteCommand())
+                message = "当前还有操作或托管，请先暂停并等待结算。";
+            else if (AdvisorBridge.Status() is not { Connected: true } advisor)
+                message = "SpireNet 未连接，未执行单步。";
+            else if (AdvisorGuidance.PrepareStep(advisor, GameReader.Read()) is not { } step)
+                message = "当前首选动作与画面不匹配或暂不可用，未执行。";
+            else
+            {
+                SuspendAuto("单步操作已暂停局外自动。");
+                if (AdvisorBridge.StepOnce())
+                {
+                    pendingStep = step;
+                    stepDeadline = Time.GetTicksMsec() + 3500;
+                    message = $"已提交「{step.Label}」，正在核对游戏结果。";
+                    chat.Notify(message);
+                    Refresh();
+                    return;
+                }
+                message = "SpireNet 此时未接受动作，请查看游戏画面。";
+            }
         }
         catch (Exception error)
         {
-            message = $"SpireNet 单步执行失败：{error.Message}";
+            message = "SpireNet 单步结果未确认，请检查游戏画面。不会自动重试。";
             GD.PushError($"[SpireCompanion] advisor_step: {error}");
         }
+        chat.SayLocal(message);
         Refresh();
+    }
+
+    private void ObserveAdvisorStep(GameSnapshot current)
+    {
+        if (pendingStep is not { } step) return;
+        var result = step.Observe(current);
+        if (result == null && Time.GetTicksMsec() < stepDeadline) return;
+        pendingStep = null;
+        message = result ?? $"「{step.Label}」暂未确认结算，请查看游戏画面。不会自动重试。";
+        GD.Print($"[SpireCompanion] advisor_step_observed={result != null} label={step.Label}");
+        if (chat.Busy) chat.Notify(message);
+        else chat.SayLocal(message);
     }
 
     private void Refresh()
@@ -1861,8 +1919,10 @@ internal sealed partial class CompanionPanel
                     panel.Theme.SetFontSize(name, "RichTextLabel", 18);
             }
             SolverBridge.ObserveLifecycle();
+            AdvisorBridge.ObserveLifecycle();
             var next = GameReader.Read();
             var advisor = AdvisorBridge.Status();
+            ObserveAdvisorStep(next);
             var solver = SolverBridge.Status();
             if (!CoopLobby.Paired) UpdateDecision(next);
             if (GameReader.IsGameOver())
@@ -1883,18 +1943,25 @@ internal sealed partial class CompanionPanel
                 SyncPlan(next);
             }
             var takingOver = advisor.AutoPlay || SolverBridge.Owned;
-            stateLabel.Text = CoopLobby.Paired ? "双人协作" : advisor.AutoPlay ? "SpireNet 接管" : SolverBridge.Owned ? "求解器接管" : "指令待命";
+            stateLabel.Text = CoopLobby.Paired ? "双人协作" : advisor.AutoPlay ? "SpireNet 接管" : AdvisorBridge.CanResume ? "SpireNet 暂停" : SolverBridge.Owned ? "求解器接管" : "指令待命";
             stateLabel.AddThemeColorOverride("font_color", takingOver ? UiStyle.AccentDeep : UiStyle.Good);
             var engineLine = CoopLobby.Paired ? "双人协作 · 队友独立操作" : advisor.Available ? $"决策大脑：{advisor.Description}" : $"求解器：{solver.Description}";
+            if (!CoopLobby.Paired && advisor is { Connected: true, AutoPlay: false } && !GameReader.SoloReady)
+                engineLine = "SpireNet 已连接 · " + (GameReader.SoloRun == null ? "等待进入单人对局" : "等待游戏就绪");
             var topLine = next.Advisor == null ? "" : "\n" + AdvisorGuidance.Summary(next.Advisor);
             status.Text = $"场景：{next.Scene} · {next.CombatTurn}\n角色：{next.Character} · HP {next.Hp}/{next.MaxHp} · 金币 {next.Gold}\n能量：{next.Energy?.ToString() ?? "—"} · 格挡：{next.Block}\n手牌：{string.Join("、", next.Cards.Select(c => $"{c.Name}({c.Cost})"))}\n敌人：{string.Join("、", next.Enemies.Select(e => $"{e.Name} {e.Hp}/{e.MaxHp}"))}\n牌组 {next.Deck.Length} · 遗物 {next.Relics.Length} · 药水 {next.Potions.Length}\n阶段：{(next.CanEndTurn ? "可操作" : next.BlockReason)}\n{engineLine}{topLine}\n{message}";
             if (advisor.Available)
             {
                 solverToggle.Visible = false;
-                solverStart.Text = advisor.AutoPlay ? "停止 SpireNet 自动爬塔" : "交给 SpireNet 自动接管";
-                solverStart.Disabled = !advisor.AutoPlay && (!advisor.Connected || chat.Busy || SolverBridge.Owned || solver.FullAuto || solver.Deploying);
+                solverStart.Text = advisor.AutoPlay ? "停止 SpireNet 自动爬塔" : AdvisorBridge.CanResume ? "恢复 SpireNet 自动接管" : "交给 SpireNet 自动接管";
+                var blocked = !GameReader.SoloReady || pendingStep != null || !advisor.Connected || chat.Busy ||
+                    SolverBridge.Owned || solver.FullAuto || solver.Deploying;
+                solverStart.Disabled = !advisor.AutoPlay && blocked;
+                if (!advisor.AutoPlay && advisor.Connected && !CoopLobby.Paired && GameReader.SoloRun == null)
+                    solverStart.Text = "请先进入单人对局";
                 advisorStep.Visible = true;
-                advisorStep.Disabled = chat.Busy || SolverBridge.Owned || solver.FullAuto || solver.Deploying || !AdvisorGuidance.CanStep(advisor, next);
+                advisorStep.Disabled = blocked || !AdvisorGuidance.CanStep(advisor, next);
+                advisorStep.TooltipText = "按当前推荐执行一次。也可以直接说「走一步」。";
             }
             else
             {

@@ -1,5 +1,5 @@
 {
   "id": "SpireCompanion", "name": "尖塔 AI 陪玩（开发版）", "author": "Spire Companion Team",
-  "description": "单人陪玩：读局势问答、局外自动操作、战斗交给 CombatSolver。F9 打开窗口。",
+  "description": "单人局势问答与指令，可接入 SpireNet 或 CombatSolver。同机双人可指挥队友。F9 打开窗口，双击 Q 开关语音。",
   "version": "0.1.0", "has_pck": false, "has_dll": true, "affects_gameplay": true
 }

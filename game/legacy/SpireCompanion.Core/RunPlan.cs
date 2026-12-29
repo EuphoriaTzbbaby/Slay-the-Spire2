@@ -74,7 +74,7 @@ public sealed partial class RunPlan
 
     public bool UpdateFrom(string text)
     {
-        if (string.IsNullOrWhiteSpace(text)) return false;
+        if (string.IsNullOrWhiteSpace(text) || UserDirective.IsQuestion(text)) return false;
         var before = Describe();
         var goal = GoalPattern().Match(text);
         if (goal.Success) Goal = goal.Groups[1].Value;

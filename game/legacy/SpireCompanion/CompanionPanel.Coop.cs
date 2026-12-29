@@ -92,7 +92,7 @@ internal sealed partial class CompanionPanel
             if (!status.Busy && status.Online && awaitingOrder > 0 && status.Sequence == awaitingOrder && !coopBusy)
             {
                 awaitingOrder = 0;
-                chat.SayCoop("队友：" + status.LastAction);
+                chat.SayLocal("队友：" + status.LastAction);
             }
             if (s?.Teammates is not [{ EndedTurn: true }]) return;
             var key = $"{s.Floor}/{s.CombatTurn}";
@@ -182,7 +182,7 @@ internal sealed partial class CompanionPanel
                 awaitingOrder = order.Sequence;
                 chat.Notify(result.Message);
             }
-            else chat.SayCoop("队友：" + result.Message);
+            else chat.SayLocal("队友：" + result.Message);
         });
     }
 }

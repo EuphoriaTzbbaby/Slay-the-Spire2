@@ -1,5 +1,6 @@
 using System.Reflection;
 using MegaCrit.Sts2.Core.Combat;
+using MegaCrit.Sts2.Core.Context;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Nodes.CommonUi;
 using MegaCrit.Sts2.Core.Nodes.GodotExtensions;
@@ -12,6 +13,20 @@ namespace SpireCompanion;
 
 internal static partial class GameReader
 {
+    public static RunState? SoloRun
+    {
+        get
+        {
+            var manager = RunManager.Instance;
+            if (CoopLobby.Paired || !manager.IsInProgress || manager.IsGameOver ||
+                manager.DebugOnlyGetState() is not { Players.Count: 1 } run ||
+                LocalContext.GetMe(run)?.Creature.CurrentHp is not > 0) return null;
+            return run;
+        }
+    }
+
+    public static bool SoloReady => SoloRun != null && !PairBlocked && !IsGameOver();
+
     public static bool OtherControllerActive => AdvisorBridge.Status().AutoPlay || SolverBridge.Owned ||
         SolverBridge.Status() is { FullAuto: true } or { Deploying: true };
 
