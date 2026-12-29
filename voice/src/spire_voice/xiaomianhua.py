@@ -9,6 +9,7 @@ import signal
 import struct
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
 from array import array
@@ -45,6 +46,14 @@ STS2_HOTWORDS = [
     {"word": "只说答案", "aliases": ["自说答案"]},
     {"word": "奶龙", "aliases": ["乃龙", "耐龙"]},
     {"word": "小棉花", "aliases": ["小绵花", "小棉华"]},
+    {"word": "队友", "aliases": ["对友", "队有"]},
+    {"word": "队友手牌", "aliases": ["对有手牌", "队友手排"]},
+    {"word": "队友奖励", "aliases": ["对有奖励", "队友讲理"]},
+    {"word": "队友下一步", "aliases": ["对有下一步"]},
+    {"word": "只出一张", "aliases": ["只出一章"]},
+    {"word": "先叠甲", "aliases": ["先迭甲"]},
+    {"word": "集火", "aliases": ["集伙"]},
+    {"word": "格挡", "aliases": ["格档"]},
 ]
 
 
@@ -95,7 +104,7 @@ def transcribe_pcm(
             if response.status != 200:
                 return None
             data = json.loads(response.read().decode("utf-8"))
-        text = data.get("text")
+        text = data.get("text") if isinstance(data, dict) else None
         return text.strip() if isinstance(text, str) and text.strip() else None
     except (OSError, ValueError, urllib.error.URLError):
         return None
@@ -153,9 +162,26 @@ def probe_health(health_url: str, timeout: float = 0.5) -> bool:
             if response.status != 200:
                 return False
             data = json.loads(response.read().decode("utf-8"))
-        return data.get("app") == "voicechat-ai" and data.get("realtime") is True
+        return isinstance(data, dict) and data.get("app") == "voicechat-ai" and data.get("realtime") is True
     except (OSError, ValueError, urllib.error.URLError):
         return False
+
+
+class XiaomianhuaRefiner:
+    """Verify the local voice endpoint before sending speech. Briefly back off when offline."""
+
+    def __init__(self, ws_url: str):
+        origin, self.health_url = derive_endpoints(ws_url)
+        self.asr_url = f"{origin}/api/asr"
+        self.retry_after = 0.0
+
+    def __call__(self, pcm: bytes, rate: int) -> str | None:
+        if time.monotonic() < self.retry_after:
+            return None
+        if not probe_health(self.health_url, timeout=.25):
+            self.retry_after = time.monotonic() + 2
+            return None
+        return transcribe_pcm(pcm, rate, self.asr_url, timeout=2.0)
 
 
 class _SoundDevicePlayer:

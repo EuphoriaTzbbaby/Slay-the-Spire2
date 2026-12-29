@@ -45,8 +45,7 @@ class PackagingTests(unittest.TestCase):
             build.assert_called_once()
         return zipfile.ZipFile(dist / 'SpireCompanion-win64.zip')
 
-    def test_source_install_wires_local_environment_without_copying_it(self):
-        developer = script('game_dev')
+    def prepare_source_install(self, developer):
         python = self.root / 'voice/.venv' / ('Scripts/python.exe' if sys.platform == 'win32' else 'bin/python')
         python.parent.mkdir(parents=True)
         python.write_text('fixture interpreter')
@@ -61,7 +60,11 @@ class PackagingTests(unittest.TestCase):
         with patch.multiple(developer, ROOT=self.root, GAME=self.game), \
                 patch.object(developer, 'build_macos_voice_helper', return_value=helper) as build_helper:
             target = developer.install(mods)
-        config = json.loads((target / 'voice-launch.json').read_text())
+        return target, python, entry, model, helper, build_helper
+
+    def test_source_install_wires_local_environment_without_copying_it(self):
+        target, python, entry, model, helper, build_helper = self.prepare_source_install(script('game_dev'))
+        config = json.loads((target / 'voice-launch.json').read_text(encoding='utf-8'))
         expected = {'Python': str(python), 'Script': str(entry), 'Model': str(model)}
         if sys.platform == 'darwin':
             build_helper.assert_called_once_with(expected)
@@ -70,6 +73,45 @@ class PackagingTests(unittest.TestCase):
             build_helper.assert_not_called()
         self.assertEqual(config, expected)
         self.assertFalse((target / 'voice/.venv').exists())
+
+    def test_preserve_existing_voice_options_and_allow_reset(self):
+        developer = script('game_dev')
+        self.prepare_source_install(developer)
+        mods = self.root / 'mods'
+        config = mods / 'SpireCompanion/voice-launch.json'
+        old = json.loads(config.read_text(encoding="utf-8"))
+        helper = self.root / '.local/voice-macos/SpireVoice.app'
+        runner = helper / 'Contents/Resources/runner.json'
+        runner.parent.mkdir(parents=True)
+        old['MacApp'] = str(helper)
+        config.write_text(json.dumps(old), encoding='utf-8')
+        xmh = self.root / '小棉花'
+        (xmh / 'backend').mkdir(parents=True)
+        (xmh / 'backend/desktop_service.py').touch()
+        runner.write_text(json.dumps({'Executable': old['Python'],
+            'Arguments': [old['Script'], '--model', old['Model'], '--xiaomianhua-dir', str(xmh),
+                          '--tts-backend', 'xiaomianhua', '--token-file', 'never-copy',
+                          '--xiaomianhua-url', 'ws://127.0.0.1:8042/ws/call']}), encoding='utf-8')
+        with patch.multiple(developer, ROOT=self.root, GAME=self.game), \
+                patch.object(developer, 'build_macos_voice_helper', return_value=helper):
+            developer.install(mods)
+            migrated = json.loads(config.read_text(encoding='utf-8'))
+            self.assertEqual(migrated['XiaomianhuaDir'], str(xmh))
+            self.assertEqual(migrated['XiaomianhuaUrl'], 'ws://127.0.0.1:8042/ws/call')
+            self.assertEqual(migrated['TtsBackend'], 'xiaomianhua')
+            self.assertNotIn('never-copy', str(migrated))
+            developer.install(mods, tts_backend='system')
+            self.assertEqual(json.loads(config.read_text(encoding='utf-8'))['TtsBackend'], 'system')
+            developer.install(mods, reset_voice_options=True)
+            self.assertFalse(set(json.loads(config.read_text(encoding='utf-8'))) & set(developer.VOICE_FLAGS))
+
+    def test_unrelated_voice_config_is_not_imported(self):
+        developer = script('game_dev')
+        config = self.root / 'voice-launch.json'
+        for old in [{'Python': 'unrelated', 'TtsBackend': 'system'}, {'Python': 'this', 'XiaomianhuaDir': '../relative',
+                     'XiaomianhuaUrl': 'ws://example.com/external', 'TtsBackend': 'invalid'}, []]:
+            config.write_text(json.dumps(old), encoding='utf-8')
+            self.assertEqual(developer.previous_voice_options(self.root, {'Python': 'this'}), {})
 
     def test_release_without_runtime_explicitly_describes_text_only(self):
         with self.package() as archive:

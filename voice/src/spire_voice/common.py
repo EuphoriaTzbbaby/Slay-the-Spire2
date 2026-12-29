@@ -16,9 +16,20 @@ def compact(text: str) -> str:
     return re.sub(r"[\s，。！？、,.!?：:；;]+", "", text)
 
 
+def spoken_text(text: str) -> str:
+    """Keep questions read-only and correct unambiguous game vocabulary in complete phrases."""
+    clean = compact(text)
+    if not clean:
+        return ""
+    # Limit uncertain homophones of 队友 to read-only questions, never an imperative.
+    clean = re.sub(r"^对[有友油](?=(?:手牌|下一步|奖励|状态|能量|还有多少|现在有))", "队友", clean)
+    clean = re.sub(r"^((?:帮我|替我|队友|让队友)?选(?:择)?第[一二三四五六七八九十1-9])章$", r"\1张", clean)
+    return clean + ("？" if re.search(r"[?？]", text) else "")
+
+
 def intent_for(text: str) -> str | None:
-    # Chinese ASR inserts spaces between words. Match the whole normalized phrase.
-    return INTENTS.get(compact(text))
+    # Punctuation must not turn "到你了？" into a handoff.
+    return None if re.search(r"[?？]", text) else INTENTS.get(compact(text))
 
 
 def speech_text(text: str) -> str:

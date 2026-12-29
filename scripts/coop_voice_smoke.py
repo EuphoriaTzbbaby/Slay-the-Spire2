@@ -20,6 +20,7 @@ import time
 import coop_smoke
 from voice_fixture_check import ROOT, UtteranceDecoder, compact, render
 from spire_voice.service import VoiceServer
+from spire_voice.common import spoken_text
 
 
 class ReplayInput:
@@ -78,7 +79,8 @@ class ReplayInput:
         except IndexError:
             return None
         if event.kind == "final":
-            self.final = compact(event.text)
+            self.raw = compact(event.text)
+            self.final = spoken_text(event.text)
             if self.final != self.expected:
                 # Never forward unexpected text into a normal chat or model request.
                 raise RuntimeError(f"转写不匹配 {self.expected} / {self.final}")
@@ -121,21 +123,32 @@ def exercise(trial, source, output, samples):
         sequence = state["Sequence"]
         trial.event("synthetic_input", text=text)
         source.play(text, pcm)
-        state = trial.wait(lambda d, s: d["Sequence"] > sequence and not d["Busy"], 15)
+        before = state["Snapshot"]
+        if text == "队友下一步怎么打":
+            reply, duration = output.sent.get(timeout=15)
+            state = trial.request()
+            trial.require(state["Sequence"] == sequence and before["Hand"] == state["Snapshot"]["Hand"],
+                          "语音提问意外出牌")
+            trial.require(state["NextPlay"] and state["NextPlay"] in reply, "语音预览与队友当前决策不一致")
+        else:
+            state = trial.wait(lambda d, s: d["Sequence"] > sequence and not d["Busy"], 15)
+            # Before its first order the bot reports 0. The host seeds its counter from UTC ticks.
+            if sequence:
+                trial.require(state["Sequence"] == sequence + 1, "同一语音多次交接")
+            reply, duration = output.sent.get(timeout=8)
         trial.require(source.final == text, f"转写错误 {source.final!r}")
-        # Before its first order the bot reports 0. The host seeds its counter from UTC ticks.
-        if sequence:
-            trial.require(state["Sequence"] == sequence + 1, "同一语音多次交接")
         trial.require(state["Paused"] == (text == "暂停"), "暂停状态错误")
         trial.require(state["Ended"] == (text == "到你了"), "回合交接错误")
-        if not state["Ended"]:
+        if text == "走一步":
+            trial.require(len(state["Snapshot"]["Hand"]) == len(before["Hand"]) - 1, "语音单步出牌数量错误")
+        elif not state["Ended"]:
             trial.require(state["Snapshot"]["Energy"] == 3, "暂停或恢复导致出牌")
         else:
             trial.require(state["Snapshot"]["Energy"] < 3, "未观察到队友出牌")
-        trial.event("observed", final=source.final, paused=state["Paused"], ended=state["Ended"],
+        trial.event("observed", raw=source.raw, final=source.final, paused=state["Paused"], ended=state["Ended"],
                     energy=state["Snapshot"]["Energy"])
-        reply, duration = output.sent.get(timeout=8)
-        trial.require("队友" in reply and {"暂停": "暂停", "恢复": "恢复", "到你了": "结束"}[text] in reply,
+        expected = {"暂停": "暂停", "恢复": "恢复", "到你了": "结束", "队友下一步怎么打": "先出", "走一步": "只出这一张"}
+        trial.require("队友" in reply and expected[text] in reply,
                       "回执内容不符")
         trial.event("synthesized", text=reply, seconds=round(duration, 3))
         trial.require(source.idle.wait(duration + 4), "播报后没有恢复收音")
@@ -166,7 +179,8 @@ async def run(args):
                 with config.open("x", encoding="utf-8") as f:
                     json.dump({"port": ws.sockets[0].getsockname()[1], "token": token}, f)
                 samples = []
-                for i, text in enumerate(("暂停", "恢复", "到你了"), 1):
+                phrases = ("暂停", "恢复", "到你了") if args.record else ("暂停", "恢复", "队友下一步怎么打", "走一步", "到你了")
+                for i, text in enumerate(phrases, 1):
                     wave = render(text + "。", 170, root)
                     (root / "speech.aiff").replace(root / f"input-{i}.aiff")
                     samples.append((text, bytes(12800) + wave + bytes(48000)))

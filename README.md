@@ -42,9 +42,9 @@ git submodule update --init --recursive
 
 正式 C# 工程在 [game/legacy/](game/legacy/README.md)。单人模式读取当前牌局，对接可选的 SpireAdvisor / SpireNet 推荐、单步和自动爬塔。没有加载 SpireAdvisor 时可使用 CombatSolver 战斗桥接。输入“现在能选哪些牌”可以核对奖励，说“帮我选第二张”只操作一次。
 
-语音基本调试版已加入三种交流模式：**文字→文字、语音→文字、语音→语音（保留文字）**，当前 AI 默认文字回复。QQ 会在后台按需启动语音服务并持续监听，再按 QQ 关闭收音；每句停顿后自动接收下一句，日常不需要终端。开发机首次 `python3 scripts/voice_dev.py setup` 后重新安装 Mod，自动配置本机入口；面向玩家的包须附带同平台语音运行时及模型，Windows 包通过 `package_release.py --voice-runtime` 纳入。现有纯文字包不具备独立语音组件。Windows 音频与完整玩家安装包仍待实机验收，详见 [voice/README.md](voice/README.md)。
+语音基本调试版已加入三种交流模式：**文字→文字、语音→文字、语音→语音（保留文字）**，游戏启动时默认关麦。双击 Q 会按需启动语音服务，默认开启语音回复。可在设置改为只回文字。再次双击 Q 关闭收音，每句停顿后自动接收下一句，日常不需要终端。开发机首次 `python3 scripts/voice_dev.py setup` 后重新安装 Mod，自动配置本机入口；面向玩家的包须附带同平台语音运行时及模型，Windows 包通过 `package_release.py --voice-runtime` 纳入。现有纯文字包不具备独立语音组件。Windows 音频与完整玩家安装包仍待实机验收，详见 [voice/README.md](voice/README.md)。
 
-基础语音支持系统播报，播报时暂时屏蔽麦克风以减少回声。语音组需交付的工作、接口兼容与验收边界见[语音组对接清单](docs/语音模块-接口与参数分析.md)。
+语音采用 WebRTC VAD、Vosk 和可选的小棉花（Paraformer 校正、流式播报）。自动模式保留系统语音回退。播报时暂时屏蔽麦克风以减少回声。语音组需交付的工作、接口兼容与验收边界见[语音组对接清单](docs/语音模块-接口与参数分析.md)。
 
 ## 双人同机试玩
 

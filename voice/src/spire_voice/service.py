@@ -10,7 +10,7 @@ from collections import OrderedDict, deque
 from dataclasses import dataclass
 from pathlib import Path
 
-from .common import compact, intent_for, speech_text
+from .common import compact, intent_for, speech_text, spoken_text
 
 
 class ProtocolError(Exception):
@@ -216,7 +216,7 @@ class VoiceSession:
             return self.status()
         if method == "settings.get":
             return {"language": "zh-CN", "wake_word": "搭子", "echo_guard": "mute_during_playback",
-                    "adjustable": [], "note": "基本调试版使用系统中文音色；当前游戏侧默认文字回复。"}
+                    "adjustable": [], "note": "游戏按模式决定是否播报，小棉花不可用时自动模式可使用系统音色。"}
         raise ProtocolError("method_not_supported", f"基本调试版暂不支持 {method}。")
 
     async def begin_input(self, wake=False, reset_audio=True):
@@ -259,7 +259,7 @@ class VoiceSession:
                     continue
                 if audio.kind != 'final':
                     continue
-                text = compact(audio.text)
+                text = spoken_text(audio.text)
                 if not text:
                     continue
                 if self.input_id is None:

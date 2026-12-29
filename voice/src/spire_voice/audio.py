@@ -57,6 +57,7 @@ class Microphone:
         self.chunks: queue.Queue[bytes] = queue.Queue(maxsize=32)
         self.lock = threading.Lock()
         self.reset_requested = threading.Event()
+        self.generation = 0
         self.muted = threading.Event()
         self.diagnostics = diagnostics
         self.refiner = refiner
@@ -131,6 +132,7 @@ class Microphone:
                 return
 
     def reset(self):
+        self.generation += 1
         self._drain()
         self.reset_requested.set()
 
@@ -141,42 +143,52 @@ class Microphone:
             self.muted.clear()
         self.reset()
 
+    def _cancel_decoder(self):
+        self.decoder.reset()
+        self.events.clear()
+        self.reset_requested.clear()
+        self._drain()
+        return AudioEvent('cancelled', reason='audio_reset')
+
     def next_event(self) -> AudioEvent | None:
         with self.lock:
-            if self.stream is None:
-                return None
-            if self.reset_requested.is_set():
-                self.decoder.reset()
-                self.events.clear()
-                self.reset_requested.clear()
-                self._drain()
-                return AudioEvent('cancelled', reason='audio_reset')
-            if self.events:
-                return self.events.popleft()
-        try:
-            chunk = self.chunks.get(timeout=0.2)
-        except queue.Empty:
             stream = self.stream
-            if stream is not None and not stream.active:
-                raise RuntimeError("麦克风已断开，请检查设备并重新开启语音。")
-            return None
-        if self.diagnostics and chunk:
-            self.samples_seen += len(chunk) // 2
-            self.peak = max(self.peak, max(map(abs, array("h", chunk))))
-        with self.lock:
-            if self.stream is None:
+            if stream is None:
                 return None
             if self.reset_requested.is_set():
-                self.decoder.reset()
-                self.events.clear()
-                self.reset_requested.clear()
-                self._drain()
-                return AudioEvent('cancelled', reason='audio_reset')
-            self.events.extend(self.decoder.feed(chunk))
-            if self.events:
+                return self._cancel_decoder()
+            generation = self.generation
+            event = self.events.popleft() if self.events else None
+        if event is None:
+            try:
+                chunk = self.chunks.get(timeout=0.2)
+            except queue.Empty:
+                if self.stream is stream and not stream.active:
+                    raise RuntimeError("麦克风已断开，请检查设备并重新开启语音。")
+                return None
+            if self.diagnostics and chunk:
+                self.samples_seen += len(chunk) // 2
+                self.peak = max(self.peak, max(map(abs, array("h", chunk))))
+            with self.lock:
+                if self.stream is not stream:
+                    return None
+                if self.reset_requested.is_set():
+                    return self._cancel_decoder()
+                if self.generation != generation:
+                    return None
+                self.events.extend(self.decoder.feed(chunk))
+                if not self.events:
+                    return None
                 event = self.events.popleft()
-                return self._refine_event(event)
-        return None
+
+        # A frame can deliver partial + final together. Refine the final in either path.
+        # Never hold the stream lock across a network call: QQ must release the mic immediately.
+        result = self._refine_event(event)
+        with self.lock:
+            if (self.stream is not stream or self.generation != generation or
+                    self.muted.is_set() or self.reset_requested.is_set()):
+                return None
+            return result
 
     def _refine_event(self, event: AudioEvent) -> AudioEvent:
         if event.kind != "final" or self.refiner is None or not event.pcm:

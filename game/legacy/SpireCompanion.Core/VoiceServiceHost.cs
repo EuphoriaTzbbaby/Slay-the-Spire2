@@ -31,7 +31,7 @@ public sealed record VoiceLaunchPlan(string Executable, string[] Arguments, stri
                 if (OperatingSystem.IsMacOS() && !File.Exists(bridge))
                     throw new FileNotFoundException("macOS 语音启动组件缺失，请重新安装 Mod。");
                 return OperatingSystem.IsMacOS() ? MacApp(local.MacApp, local.Python, [bridge])
-                    : new(local.Python, [local.Script, "--model", local.Model], Path.GetDirectoryName(local.Script)!);
+                    : new(local.Python, local.Arguments(), Path.GetDirectoryName(local.Script)!);
             }
         }
         throw new FileNotFoundException("语音组件未就绪，请重新安装含语音组件的版本；仍可使用文字聊天。");
@@ -53,7 +53,20 @@ public sealed record VoiceLaunchPlan(string Executable, string[] Arguments, stri
         return new(launcher, [.. prefix, "--app", app], Path.GetDirectoryName(app)!);
     }
 
-    private sealed record DevelopmentVoice(string Python, string Script, string Model, string? MacApp = null);
+    private sealed record DevelopmentVoice(string Python, string Script, string Model, string? MacApp = null,
+        string? TtsBackend = null, string? XiaomianhuaUrl = null, string? XiaomianhuaDir = null)
+    {
+        public string[] Arguments()
+        {
+            var options = new List<string> { Script, "--model", Model };
+            if (TtsBackend is "auto" or "system" or "xiaomianhua") options.AddRange(["--tts-backend", TtsBackend]);
+            if (Uri.TryCreate(XiaomianhuaUrl, UriKind.Absolute, out var url) && url.Scheme is "ws" or "wss")
+                options.AddRange(["--xiaomianhua-url", XiaomianhuaUrl!]);
+            if (XiaomianhuaDir is { Length: > 0 } dir && Path.IsPathFullyQualified(dir))
+                options.AddRange(["--xiaomianhua-dir", dir]);
+            return options.ToArray();
+        }
+    }
 }
 
 /// <summary>Owns only the child it launches. Closing chat leaves its model warm, with no microphone.</summary>

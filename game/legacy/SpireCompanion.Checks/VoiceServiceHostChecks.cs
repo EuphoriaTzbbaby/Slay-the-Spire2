@@ -52,6 +52,12 @@ internal static class VoiceServiceHostChecks
             Require(OperatingSystem.IsMacOS()
                 ? local.Executable == python && local.Arguments.SequenceEqual(new[] { bridge, "--app", helper })
                 : local.Executable == python && local.Arguments.SequenceEqual(new[] { script, "--model", model }));
+            const string ws = "ws://127.0.0.1:8042/ws/call";
+            File.WriteAllText(Path.Combine(directory, "voice-launch.json"), JsonSerializer.Serialize(new { Python = python,
+                Script = script, Model = model, MacApp = helper, TtsBackend = "auto", XiaomianhuaUrl = ws, XiaomianhuaDir = directory }));
+            var voice = VoiceLaunchPlan.Discover(directory);
+            Require(voice.Arguments.SequenceEqual(OperatingSystem.IsMacOS() ? [bridge, "--app", helper] :
+                new[] { script, "--model", model, "--tts-backend", "auto", "--xiaomianhua-url", ws, "--xiaomianhua-dir", directory }));
             var runtime = Path.Combine(directory, "voice");
             var packagedModel = Path.Combine(runtime, "models", "vosk-model-small-cn-0.22", "am");
             Directory.CreateDirectory(packagedModel);

@@ -9,11 +9,54 @@ import subprocess
 import sys
 import tempfile
 from datetime import datetime
+from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
 GAME = ROOT / 'game' / 'legacy'
 APP = Path.home() / 'Library/Application Support/Steam/steamapps/common/Slay the Spire 2/SlayTheSpire2.app'
 DEFAULT_DATA = APP / 'Contents/Resources/data_sts2_macos_arm64'
+
+
+VOICE_FLAGS = {'TtsBackend': '--tts-backend', 'XiaomianhuaUrl': '--xiaomianhua-url',
+               'XiaomianhuaDir': '--xiaomianhua-dir'}
+
+
+def previous_voice_options(destination, base):
+    """Keep local preferences from this checkout only, including pre-migration macOS installs."""
+    config = destination / 'voice-launch.json'
+    if not config.is_file() or config.is_symlink():
+        return {}
+    try:
+        old = json.loads(config.read_text(encoding='utf-8'))
+        if not isinstance(old, dict) or any(old.get(k) != v for k, v in base.items()):
+            return {}
+        helper = ROOT / '.local/voice-macos/SpireVoice.app'
+        if (not any(k in old for k in VOICE_FLAGS) and old.get('MacApp') == str(helper)
+                and not helper.is_symlink()):
+            # Older launch files kept preferences only in the local helper. Never copy arbitrary argv.
+            runner = json.loads((helper / 'Contents/Resources/runner.json').read_text(encoding='utf-8'))
+            args = runner.get('Arguments')
+            if (runner.get('Executable') != base['Python'] or not isinstance(args, list) or
+                    args[:3] != [base['Script'], '--model', base['Model']] or len(args[3:]) % 2):
+                return {}
+            flags = dict(zip(args[3::2], args[4::2]))
+            old = {k: flags.get(flag) for k, flag in VOICE_FLAGS.items()}
+        keep = {}
+        if old.get('TtsBackend') in ('auto', 'system', 'xiaomianhua'):
+            keep['TtsBackend'] = old['TtsBackend']
+        url = old.get('XiaomianhuaUrl')
+        if isinstance(url, str):
+            parts = urlparse(url)
+            if (parts.scheme in ('ws', 'wss') and parts.hostname in ('127.0.0.1', 'localhost', '::1')
+                    and not (parts.username or parts.password or parts.query or parts.fragment)
+                    and (parts.port is None or 0 < parts.port <= 65535)):
+                keep['XiaomianhuaUrl'] = url
+        directory = old.get('XiaomianhuaDir')
+        if isinstance(directory, str) and Path(directory).is_absolute() and (Path(directory) / 'backend/desktop_service.py').is_file():
+            keep['XiaomianhuaDir'] = directory
+        return keep
+    except (OSError, AttributeError, TypeError, ValueError):
+        return {}
 
 
 def build_macos_voice_helper(config):
@@ -33,12 +76,9 @@ def build_macos_voice_helper(config):
             'NSMicrophoneUsageDescription': '开启语音聊天后，将你的说话在本机转成文字交给游戏；关闭语音即停止采集。',
         }))
         runner_args = [config['Script'], '--model', config['Model']]
-        if config.get('TtsBackend'):
-            runner_args.extend(['--tts-backend', config['TtsBackend']])
-        if config.get('XiaomianhuaUrl'):
-            runner_args.extend(['--xiaomianhua-url', config['XiaomianhuaUrl']])
-        if config.get('XiaomianhuaDir'):
-            runner_args.extend(['--xiaomianhua-dir', config['XiaomianhuaDir']])
+        for key, flag in VOICE_FLAGS.items():
+            if config.get(key):
+                runner_args.extend([flag, config[key]])
         runner = {'Executable': config['Python'],
                   'Arguments': runner_args,
                   'WorkingDirectory': str(Path(config['Script']).parent)}
@@ -78,7 +118,7 @@ def build(data):
         '-c', 'Release', '--', '--inspect-mod', str(GAME / 'SpireCompanion/bin/Release/net9.0/SpireCompanion.dll')])
 
 
-def install(mods, tts_backend=None, xiaomianhua_url=None, xiaomianhua_dir=None):
+def install(mods, tts_backend=None, xiaomianhua_url=None, xiaomianhua_dir=None, reset_voice_options=False):
     output = GAME / 'SpireCompanion/bin/Release/net9.0'
     sources = [output / 'SpireCompanion.dll', output / 'SpireCompanion.json', ROOT / 'LICENSE']
     if any(not source.is_file() for source in sources):
@@ -86,22 +126,23 @@ def install(mods, tts_backend=None, xiaomianhua_url=None, xiaomianhua_dir=None):
     python = ROOT / 'voice/.venv' / ('Scripts/python.exe' if sys.platform == 'win32' else 'bin/python')
     script = ROOT / 'voice/voice_service.py'
     model = ROOT / 'voice/models/vosk-model-small-cn-0.22'
+    destination = mods / 'SpireCompanion'
+    if destination.is_symlink() or (destination.exists() and not destination.is_dir()):
+        raise SystemExit('Existing target is not a regular directory.')
     launch_config = None
     if python.is_file() and script.is_file() and (model / 'am/final.mdl').is_file():
         launch_config = {'Python': str(python), 'Script': str(script), 'Model': str(model)}
-        helper_config = dict(launch_config)
+        if not reset_voice_options:
+            launch_config.update(previous_voice_options(destination, launch_config))
         if tts_backend:
-            helper_config['TtsBackend'] = tts_backend
+            launch_config['TtsBackend'] = tts_backend
         if xiaomianhua_url:
-            helper_config['XiaomianhuaUrl'] = xiaomianhua_url
+            launch_config['XiaomianhuaUrl'] = xiaomianhua_url
         if xiaomianhua_dir:
-            helper_config['XiaomianhuaDir'] = str(Path(xiaomianhua_dir).resolve())
+            launch_config['XiaomianhuaDir'] = str(Path(xiaomianhua_dir).resolve())
         if sys.platform == 'darwin':
-            launch_config['MacApp'] = str(build_macos_voice_helper(helper_config))
-    destination = mods / 'SpireCompanion'
+            launch_config['MacApp'] = str(build_macos_voice_helper(dict(launch_config)))
     if destination.exists():
-        if not destination.is_dir() or destination.is_symlink():
-            raise SystemExit('Existing target is not a regular directory.')
         backup_root = ROOT / '.local/mod-backups'
         backup_root.mkdir(parents=True, exist_ok=True)
         backup = backup_root / ('SpireCompanion-' + datetime.now().strftime('%Y%m%d-%H%M%S-%f'))
@@ -149,6 +190,8 @@ def main():
     parser.add_argument('--game-data', type=Path, help='Directory containing sts2.dll and GodotSharp.dll')
     parser.add_argument('--mods-dir', type=Path, help='Game mods directory; Windows requires this option for install')
     parser.add_argument('--no-launch', action='store_true', help='run: build and install without starting the game')
+    parser.add_argument('--reset-voice-options', action='store_true',
+                        help='install/run: forget previous local voice overrides before applying new flags')
     parser.add_argument('--tts-backend', choices=['auto', 'xiaomianhua', 'system'], default=None,
                         help='install/run: local voice TTS backend override (service defaults to auto)')
     parser.add_argument('--xiaomianhua-url', help='install/run: optional Xiaomianhua WebSocket URL override')
@@ -171,7 +214,7 @@ def main():
         parser.error('Provide an existing game mods directory with --mods-dir.')
     if args.action == 'install':
         install(mods, tts_backend=args.tts_backend, xiaomianhua_url=args.xiaomianhua_url,
-                xiaomianhua_dir=args.xiaomianhua_dir)
+                xiaomianhua_dir=args.xiaomianhua_dir, reset_voice_options=args.reset_voice_options)
         print('Restart the game, enable SpireCompanion, and press F9. Runtime behavior still requires in-game verification.')
         return 0
     # run: build first, so a broken build never replaces a working install or launches stale code.
@@ -179,7 +222,7 @@ def main():
     if result:
         return result
     install(mods, tts_backend=args.tts_backend, xiaomianhua_url=args.xiaomianhua_url,
-            xiaomianhua_dir=args.xiaomianhua_dir)
+            xiaomianhua_dir=args.xiaomianhua_dir, reset_voice_options=args.reset_voice_options)
     if args.no_launch:
         print('Skipped launching the game (--no-launch).')
         return 0
