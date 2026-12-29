@@ -1,5 +1,4 @@
 using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -42,6 +41,8 @@ public sealed record GameSnapshot(string Scene, string Character, int Hp, int Ma
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public TeammateView[]? Teammates { get; init; }
     [JsonIgnore]
-    public string Fingerprint => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(this))));
+    // Inference is asynchronous metadata. Only an actual change of game state invalidates a click or reply.
+    public string Fingerprint => Convert.ToHexString(SHA256.HashData(
+        JsonSerializer.SerializeToUtf8Bytes(Advisor == null ? this : this with { Advisor = null })));
 }
 

@@ -132,7 +132,7 @@ Check("AdvisorContract reads SpireNet recommendations, toggles AutoPlay, and ste
     var rewardOpts = new[] { new RoomOptionView("0", "污秽攻击", "造成4点伤害3次", false), new RoomOptionView("2", "眼部攻击", "造成3点伤害，给予1层虚弱", false) };
     var rewardAdvisor = new AdvisorRecommendation(0.921, 1.08, null, [new AdvisorActionView("选牌 眼部攻击", 1.0)]);
     var rendered = CurrentChoiceAdvice.Render(rewardOpts, """{"id":"2","reason":"0费伤害还能挂虚弱，前期过渡极稳"}""", false, rewardAdvisor);
-    Require(rendered.Contains("眼部攻击") && rendered.Contains("SpireNet 推荐 100.0%") && rendered.Contains("当前胜率 92.1%") && rendered.Contains("0费伤害还能挂虚弱"));
+    Require(rendered.Contains("眼部攻击") && rendered.Contains("SpireNet 推荐 100.0%") && rendered.Contains("预计胜率 92.1%") && rendered.Contains("造成3点伤害，给予1层虚弱") && !rendered.Contains("0费伤害"));
 });
 Check("CoopTurnPlanner parses valid plays, filters out-of-range indices, and describes teammates", () => {
     var host = new GameSnapshot("CombatRoom", "铁甲战士", 68, 80, 99, ["打击"], "1:Player", true, "")
@@ -154,6 +154,7 @@ passed += ChatChecks.RunAsync().GetAwaiter().GetResult();
 passed += await ConversationFocusChecks.RunAsync();
 passed += await CommandChecks.RunAsync();
 passed += await EventAdviceChecks.RunAsync();
+passed += await AdvisorGuidanceChecks.RunAsync();
 passed += VaultChecks.Run();
 passed += VoiceChecks.Preferences();
 passed += VoiceChecks.PendingInputs();
@@ -187,6 +188,7 @@ public sealed class FakeAdvisorLoop
     private readonly FakeAdvisorAutoPlay _autoPlay = new();
     private readonly List<string> _shownLabels = ["打出 打击", "打出 打击", "防御"];
     public int ResetCalls => _autoPlay.ResetCalls;
+    public void Disconnect() => _client.Connected = false;
     public int AssistCalls { get; private set; }
     public System.Text.Json.Nodes.JsonObject? AskReply => System.Text.Json.Nodes.JsonNode.Parse(
         """{"ok":true,"pwin":0.876,"value":0.74,"hp_pred":66.5,"actions":[{"row":0,"prob":0.45,"banned":false},{"row":1,"prob":0.25,"banned":false},{"row":2,"prob":0.30,"banned":false}]}"""

@@ -36,7 +36,7 @@ internal sealed partial class CompanionPanel
     private readonly HashSet<string> autoSelectedIds = [];
     private int autoActionFails;
     private string pendingShopId = "";
-    private string pendingShopName = "";
+    private string pendingShopName = "", pendingShopStamp = "";
     private double pendingShopWait;
     private string lastCombatKey = "";
     private bool lowHpWarned;
@@ -413,9 +413,10 @@ internal sealed partial class CompanionPanel
                 var id = pendingShopId;
                 var name = pendingShopName;
                 pendingShopId = "";
-                var shopNow = GameReader.Read().Room;
-                var stillThere = shopNow is { Kind: "Shop" } && int.TryParse(id, out var slot) &&
-                    slot >= 0 && slot < shopNow.Options.Length && shopNow.Options[slot].Name == name;
+                var shopNow = GameReader.Read();
+                var stillThere = !GameReader.OtherControllerActive && shopNow.Fingerprint == pendingShopStamp &&
+                    shopNow.Room is { Kind: "Shop" } shop &&
+                    shop.Options.Any(o => o.Id == id && o.Name == name && !o.Locked);
                 if (stillThere) ExecutePurchase(id);
                 else { message = "商店已经变化，这次购买取消。"; decisionStatus.Text = message; autoActedKey = ""; }
 
@@ -1015,7 +1016,7 @@ internal sealed partial class CompanionPanel
                 chat.Cancel();
                 if (autoEnabled) SuspendAuto("语音：已暂停自动操作，说「恢复」继续。");
                 if (CoopLobby.Paired) IssueCoop(CoopCue.Pause);
-                if (AdvisorBridge.Owned) { try { AdvisorBridge.StopOwned(); } catch (Exception e) { GD.PushError($"[SpireCompanion] voice_stop_advisor: {e}"); } }
+                if (AdvisorBridge.Status().AutoPlay) { try { AdvisorBridge.StopOwned(); } catch (Exception e) { GD.PushError($"[SpireCompanion] voice_stop_advisor: {e}"); } }
                 if (SolverBridge.Owned) { solverSuspended = true; try { SolverBridge.StopOwned(); } catch (Exception e) { GD.PushError($"[SpireCompanion] voice_stop_solver: {e}"); } }
                 break;
             case "resume":
@@ -1096,7 +1097,13 @@ internal sealed partial class CompanionPanel
     /// <summary>Auto mode only ever acts on an executable screen, one decision per observed state.</summary>
     private void AutoStep(GameSnapshot next)
     {
-        if (!autoEnabled || autoSuspended || chat.Busy || SolverBridge.Owned || AdvisorBridge.Owned) return;
+        if (!autoEnabled || autoSuspended || chat.Busy) return;
+        if (GameReader.OtherControllerActive)
+        {
+            if (autoPending.Length > 0 || pendingShopId.Length > 0)
+                SuspendAuto("其他控制器已接管，取消之前的局外动作。");
+            return;
+        }
         if (autoPending.Length > 0 || autoWait > 0)
         {
             if (next.Room is { } waiting && waiting.Options.Length > 0)
@@ -1209,7 +1216,7 @@ internal sealed partial class CompanionPanel
         {
             if (number == autoRequest && autoEnabled && !autoSuspended && !chat.Busy) action();
         });
-        var ids = options.Select(option => option.Id).ToArray();
+        var ids = options.Where(option => !option.Locked).Select(option => option.Id).ToArray();
         for (int attempt = 0; attempt < 2; attempt++)
         {
             try
@@ -1287,7 +1294,6 @@ internal sealed partial class CompanionPanel
         autoPending = "";
         if (!autoEnabled || autoSuspended || chat.Busy) return;
         var id = ids.Length > 0 ? ids[0] : null;
-        autoPendingIds = ids.Length > 1 ? ids[1..] : [];
         if (id == null)
         {
             StopAutoWith("自动决策未返回合法选项，已停止自动操作。");
@@ -1296,6 +1302,11 @@ internal sealed partial class CompanionPanel
         var fresh = GameReader.Read();
         var room = fresh.Room;
         var snapshotRoom = snapshot.Room;
+        if (GameReader.OtherControllerActive || !ReplyFreshness.Same(snapshot, fresh))
+        {
+            message = "局面或接管状态已变化，已丢弃旧决策。";
+            return;
+        }
         if (room is null || snapshotRoom is null || room.Kind != snapshotRoom.Kind)
         {
             message = "界面已切换，已丢弃这条自动决策。";
@@ -1316,13 +1327,16 @@ internal sealed partial class CompanionPanel
         }
         autoActedKey = room.Id + "|" + string.Join(",", room.Options.Select(option => option.Id + option.Name + option.Locked));
         autoWait = 1.0;
+        autoPendingIds = ids.Length > 1 ? ids[1..] : [];
         var chosen = room.Options.First(option => option.Id == id);
-        var why = string.IsNullOrWhiteSpace(reason) ? "" : $"理由：{reason}";
-        chat.Notify($"我选了「{chosen.Name}」，{why}".TrimEnd('，'));
+        var why = room.Kind is "Reward" or "Relic" or "Event"
+            ? GameText.Plain(chosen.Detail) : string.IsNullOrWhiteSpace(reason) ? "" : $"理由：{reason}";
+        chat.Notify($"本次计划选「{chosen.Name}」，{why}".TrimEnd('，'));
         decisionStatus.Text = $"自动选择：「{chosen.Name}」 {why}";
         GD.Print($"[SpireCompanion] auto_action kind={room.Kind} id={id} room={room.Id} reason={reason}");
         switch (room.Kind)
         {
+            case "Reward" when id == "skip": ExecuteSkipReward(); break;
             case "Reward" when int.TryParse(id, out var index): ExecuteReward(index); break;
             case "Rest" or "Shop" when id == "proceed": ExecuteProceed(); break;
             case "Shop" when id == "open": ExecuteOpenShop(); break;
@@ -1331,6 +1345,7 @@ internal sealed partial class CompanionPanel
             case "Shop":
                 pendingShopId = id;
                 pendingShopName = chosen.Name;
+                pendingShopStamp = fresh.Fingerprint;
                 pendingShopWait = 1.8;
                 chat.Notify($"准备买「{chosen.Name}」，{pendingShopWait:0.0} 秒后执行，让你先看清楚。");
                 decisionStatus.Text = $"即将购买「{chosen.Name}」…";
@@ -1692,7 +1707,7 @@ internal sealed partial class CompanionPanel
     {
         if (!autoEnabled)
         {
-            if (AdvisorBridge.Owned)
+            if (AdvisorBridge.Status().AutoPlay)
             {
                 try { AdvisorBridge.StopOwned(); message = "快捷键 WW：已停止 SpireNet 自动爬塔。"; }
                 catch (Exception error) { message = "SpireNet 停止未确认，请手动停止。"; GD.PushError($"[SpireCompanion] hotkey_advisor_stop: {error}"); }
@@ -1731,7 +1746,7 @@ internal sealed partial class CompanionPanel
             return;
         }
         SuspendAuto("快捷键 WW：已暂停自动操作，再双击 W 恢复。");
-        if (AdvisorBridge.Owned)
+        if (AdvisorBridge.Status().AutoPlay)
         {
             try { AdvisorBridge.StopOwned(); message = "快捷键 WW：已暂停自动并停止 SpireNet 自动爬塔。"; }
             catch (Exception error) { message = "快捷键 WW：自动已暂停，但 SpireNet 停止未确认。"; GD.PushError($"[SpireCompanion] hotkey_advisor_stop: {error}"); }
@@ -1774,7 +1789,7 @@ internal sealed partial class CompanionPanel
         {
             try
             {
-                if (AdvisorBridge.Owned)
+                if (AdvisorBridge.Status().AutoPlay)
                 {
                     AdvisorBridge.StopOwned();
                     message = "已停止 SpireNet 自动爬塔。";
@@ -1807,8 +1822,11 @@ internal sealed partial class CompanionPanel
     {
         try
         {
+            if (chat.Busy || !GameReader.CanExecuteCommand() || !AdvisorGuidance.CanStep(AdvisorBridge.Status(), GameReader.Read()))
+                throw new InvalidOperationException("当前没有匹配的推荐或已有接管，请先暂停并等待界面就绪。");
+            SuspendAuto("单步操作已暂停局外自动。");
             var clicked = AdvisorBridge.StepOnce();
-            message = clicked ? "已执行 SpireNet Top-1 推荐动作。" : "当前界面暂无可执行的 SpireNet 推荐动作。";
+            message = clicked ? "已提交 SpireNet 单步动作，请查看游戏结算。" : "当前界面暂无可执行的 SpireNet 推荐动作。";
         }
         catch (Exception error)
         {
@@ -1859,21 +1877,19 @@ internal sealed partial class CompanionPanel
                 ProactiveStep(next);
                 SyncPlan(next);
             }
-            var takingOver = AdvisorBridge.Owned || SolverBridge.Owned;
-            stateLabel.Text = CoopLobby.Paired ? "双人协作" : AdvisorBridge.Owned ? "SpireNet 接管" : SolverBridge.Owned ? "求解器接管" : "指令待命";
+            var takingOver = advisor.AutoPlay || SolverBridge.Owned;
+            stateLabel.Text = CoopLobby.Paired ? "双人协作" : advisor.AutoPlay ? "SpireNet 接管" : SolverBridge.Owned ? "求解器接管" : "指令待命";
             stateLabel.AddThemeColorOverride("font_color", takingOver ? UiStyle.AccentDeep : UiStyle.Good);
-            var engineLine = advisor.Available ? $"决策大脑：{advisor.Description}" : $"求解器：{solver.Description}";
-            var topLine = advisor.Current is { TopActions.Length: > 0 } rec
-                ? $"\n推荐：{string.Join(" / ", rec.TopActions.Take(3).Select(a => $"{a.Label}({a.Prob * 100:0}%)"))}"
-                : "";
+            var engineLine = CoopLobby.Paired ? "双人协作 · 队友独立操作" : advisor.Available ? $"决策大脑：{advisor.Description}" : $"求解器：{solver.Description}";
+            var topLine = next.Advisor == null ? "" : "\n" + AdvisorGuidance.Summary(next.Advisor);
             status.Text = $"场景：{next.Scene} · {next.CombatTurn}\n角色：{next.Character} · HP {next.Hp}/{next.MaxHp} · 金币 {next.Gold}\n能量：{next.Energy?.ToString() ?? "—"} · 格挡：{next.Block}\n手牌：{string.Join("、", next.Cards.Select(c => $"{c.Name}({c.Cost})"))}\n敌人：{string.Join("、", next.Enemies.Select(e => $"{e.Name} {e.Hp}/{e.MaxHp}"))}\n牌组 {next.Deck.Length} · 遗物 {next.Relics.Length} · 药水 {next.Potions.Length}\n阶段：{(next.CanEndTurn ? "可操作" : next.BlockReason)}\n{engineLine}{topLine}\n{message}";
             if (advisor.Available)
             {
                 solverToggle.Visible = false;
-                solverStart.Text = AdvisorBridge.Owned ? "停止 SpireNet 自动爬塔" : "交给 SpireNet 自动接管";
-                solverStart.Disabled = !advisor.Connected;
+                solverStart.Text = advisor.AutoPlay ? "停止 SpireNet 自动爬塔" : "交给 SpireNet 自动接管";
+                solverStart.Disabled = !advisor.AutoPlay && (!advisor.Connected || chat.Busy || SolverBridge.Owned || solver.FullAuto || solver.Deploying);
                 advisorStep.Visible = true;
-                advisorStep.Disabled = !advisor.Connected || advisor.Current is not { TopActions.Length: > 0 };
+                advisorStep.Disabled = chat.Busy || SolverBridge.Owned || solver.FullAuto || solver.Deploying || !AdvisorGuidance.CanStep(advisor, next);
             }
             else
             {

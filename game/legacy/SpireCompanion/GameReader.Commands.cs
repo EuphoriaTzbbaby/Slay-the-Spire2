@@ -12,10 +12,13 @@ namespace SpireCompanion;
 
 internal static partial class GameReader
 {
+    public static bool OtherControllerActive => AdvisorBridge.Status().AutoPlay || SolverBridge.Owned ||
+        SolverBridge.Status() is { FullAuto: true } or { Deploying: true };
+
     public static bool CanExecuteCommand()
     {
         var manager = RunManager.Instance;
-        return !CoopLobby.Paired && manager.NetService?.IsGameLoading != true && !SolverBridge.Owned && !AdvisorBridge.Owned;
+        return !CoopLobby.Paired && manager.NetService?.IsGameLoading != true && !OtherControllerActive;
     }
 
     // Supplement only chat's snapshot; do not change the existing automatic decision policy.
@@ -26,7 +29,6 @@ internal static partial class GameReader
         var snapshot = Read();
         if (snapshot.Room is not { } room) return snapshot;
         var options = room.Options.ToList();
-        if (room.Kind == "Reward" && CanSkipReward()) options.Add(new("skip", "跳过卡牌奖励", "不拿牌，继续", false));
         if (room.Kind == "Select" && NOverlayStack.Instance?.Peek() is NCardGridSelectionScreen screen)
         {
             var selected = SelectedCards(screen);

@@ -73,7 +73,7 @@ internal static partial class GameReader
                 state != null ? m.PlayerCombatState?.Hand.Cards.Select(c => Text(c.Title)).ToArray() ?? [] : [],
                 state != null && combat.IsPlayerReadyToEndTurn(m))).ToArray()
             : null;
-        return new(run.CurrentRoom?.GetType().Name ?? "未知场景", Text(player.Character.Title),
+        var snapshot = new GameSnapshot(run.CurrentRoom?.GetType().Name ?? "未知场景", Text(player.Character.Title),
             player.Creature.CurrentHp, player.Creature.MaxHp, player.Gold,
             state != null ? player.PlayerCombatState?.Hand.Cards.Select(c => Text(c.Title)).ToArray() ?? [] : [],
             state != null ? $"{state.RoundNumber}:{state.CurrentSide}:{player.PlayerCombatState?.Phase}" : "无",
@@ -92,12 +92,13 @@ internal static partial class GameReader
             Room = ReadRoom(run),
             Floor = run.TotalFloor,
             Ascension = run.AscensionLevel,
-            Advisor = AdvisorBridge.CurrentRecommendation(),
+            Advisor = teammates == null ? AdvisorBridge.CurrentRecommendation() : null,
             Teammates = teammates,
             Enemies = state?.Enemies.Select((e, i) => new EnemyView(i, e.Monster?.Id.Entry ?? "unknown",
                 e.Monster != null ? Text(e.Monster.Title) : "未知敌人", e.CurrentHp, e.MaxHp, e.Block,
                 IntentOf(e))).ToArray() ?? []
         };
+        return snapshot.Advisor == null ? snapshot : snapshot with { Advisor = AdvisorGuidance.ForSnapshot(snapshot) };
     }
 
     public static void EndTurn()
@@ -176,11 +177,14 @@ internal static partial class GameReader
         {
             var cards = SortedCardHolders(rewardScreen).Select(holder => holder.CardModel).OfType<CardModel>().ToArray();
             if (cards.Length > 0)
-                return new RoomView("Reward", "卡牌奖励", "选择一张加入牌组，或跳过",
-                    cards.Select((card, index) => new RoomOptionView(index.ToString(), Text(card.Title),
+            {
+                var options = cards.Select((card, index) => new RoomOptionView(index.ToString(), Text(card.Title),
                         $"费用 {(card.EnergyCost.CostsX ? "X" : card.EnergyCost.GetAmountToSpend().ToString())}" +
-                        (card.IsUpgraded ? " · 已升级" : "") + "：" + CardText(card), false)).ToArray())
+                        (card.IsUpgraded ? " · 已升级" : "") + "：" + CardText(card), false)).ToList();
+                if (CanSkipReward()) options.Add(new("skip", "跳过卡牌奖励", "不拿牌，继续", false));
+                return new RoomView("Reward", "卡牌奖励", "选择一张加入牌组，或跳过", options.ToArray())
                     { Id = ScreenId(rewardScreen) };
+            }
         }
         switch (run.CurrentRoom)
         {
@@ -323,9 +327,11 @@ internal static partial class GameReader
         _ => "未知"
     };
 
-    /// <summary>Visual order, because the reward screen's tree order is not the order the player sees.</summary>
+    // The reward row rises on hover. Sorting by Y would turn the hovered card into "第一张".
+    // Both snapshot and click must index the same visible, populated holders.
     private static List<NCardHolder> SortedCardHolders(Godot.Node root) => CardHolders(root)
-        .OrderBy(holder => holder.GlobalPosition.Y).ThenBy(holder => holder.GlobalPosition.X).ToList();
+        .Where(holder => holder.IsVisibleInTree() && holder.CardModel != null)
+        .OrderBy(holder => holder.GlobalPosition.X).ToList();
 
     /// <summary>Rest site buttons carry the model option, so match by id instead of trusting list order.</summary>
     public static void SelectRestOption(string optionId)
@@ -385,7 +391,8 @@ internal static partial class GameReader
     public static bool CanSkipReward() =>
         NOverlayStack.Instance?.Peek() is NCardRewardSelectionScreen screen && SkipButton(screen) != null;
 
-    private static NCardRewardAlternativeButton? SkipButton(Godot.Node root) => FindFirst<NCardRewardAlternativeButton>(root);
+    private static NCardRewardAlternativeButton? SkipButton(Godot.Node root) =>
+        FindAll<NCardRewardAlternativeButton>(root).FirstOrDefault(x => x.IsVisibleInTree() && x.IsEnabled);
 
     private static IEnumerable<T> FindAll<T>(Godot.Node node) where T : Godot.Node
     {

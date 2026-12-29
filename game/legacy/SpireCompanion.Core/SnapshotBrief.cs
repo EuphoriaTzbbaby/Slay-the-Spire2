@@ -44,18 +44,8 @@ public static class SnapshotBrief
         }
         if (snapshot.Deck.Length > 0)
             text.Append($"；牌组 {snapshot.Deck.Length} 张（{string.Join("、", snapshot.Deck.Take(12).Select(card => card.Name))}）");
-        if (snapshot.Advisor is { } advisor)
-        {
-            text.Append("；SpireNet 策略参考：");
-            if (advisor.WinRate is { } wr) text.Append($"胜率 {wr * 100:0.0}% ");
-            if (advisor.Value is { } val) text.Append($"估值 {val:+0.00;-0.00;0.00} ");
-            if (advisor.TopActions.Length > 0)
-            {
-                text.Append("推荐 ");
-                text.Append(string.Join("、", advisor.TopActions.Take(3)
-                    .Select((a, i) => $"{i + 1}.{a.Label}({a.Prob * 100:0.0}%){(a.Banned ? "[UXGuard禁]" : "")}")));
-            }
-        }
+        var guidance = AdvisorGuidance.Summary(AdvisorGuidance.ForSnapshot(snapshot));
+        if (guidance.Length != 0) text.Append("；").Append(guidance);
         return text.ToString();
     }
 

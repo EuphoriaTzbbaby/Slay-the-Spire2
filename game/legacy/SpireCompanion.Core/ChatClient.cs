@@ -44,9 +44,14 @@ public sealed class ChatClient : IDisposable
         RoomCommandSession? actions = null)
     {
         if (string.IsNullOrWhiteSpace(question) || question.Length > 4000) throw new ArgumentException("请输入 1 到 4000 字的消息。");
+        cancellation.ThrowIfCancellationRequested();
+        snapshot = snapshot with { Advisor = AdvisorGuidance.ForSnapshot(snapshot) };
+        if (actions == null && LocalReadout.Answer(snapshot, question) is { } local) return local;
         if (RoomCommand.IsRequested(question) && actions == null)
             return "本次未执行点击：当前没有可用的游戏操作入口，或游戏正在结算/由求解器接管。请先让目标控件显示，再下达指令。";
-        if (actions != null && RoomCommand.NamedUiTarget(snapshot, question) is { } namedId)
+        var pick = actions == null ? null : RewardChoice.Resolve(snapshot, question);
+        if (pick is { Option: null }) return "本次未执行点击：" + pick.Error;
+        if (actions != null && (pick?.Option?.Id ?? RoomCommand.NamedUiTarget(snapshot, question)) is { } namedId)
         {
             var outcome = await actions.ExecuteAsync(JsonSerializer.Serialize(new { id = namedId }), cancellation).ConfigureAwait(false);
             return actions.HasSubmitted ? actions.Receipt : "本次未执行点击：" + OutcomeMessage(outcome);
@@ -55,9 +60,18 @@ public sealed class ChatClient : IDisposable
         {
             var options = CurrentChoiceAdvice.Options(snapshot);
             if (options.Length == 0) return "当前界面选项还未读取完整，请等待界面加载后再问；本次不猜测选项。";
-            var decision = await DecideAsync(settings, apiKey, snapshot, options, 1, "只提供建议，不执行：" + question,
-                cancellation, plan, string.Join("\n", history.Select(turn => turn.Question))).ConfigureAwait(false);
-            return CurrentChoiceAdvice.Render(options, decision, settings.TalkMode == "quiet" || CurrentChoiceAdvice.WantsBrief(question), snapshot.Advisor);
+            var brief = settings.TalkMode == "quiet" || CurrentChoiceAdvice.WantsBrief(question);
+            try
+            {
+                var decision = await DecideAsync(settings, apiKey, snapshot, options, 1, "只提供建议，不执行：" + question,
+                    cancellation, plan, string.Join("\n", history.Select(turn => turn.Question))).ConfigureAwait(false);
+                return CurrentChoiceAdvice.Render(options, decision, brief, snapshot.Advisor);
+            }
+            catch (ModelReplyException) when (!cancellation.IsCancellationRequested)
+            {
+                // The connection test, command and automatic play paths still report their own errors.
+                return "对话模型暂时不可用。" + LocalReadout.Choices(snapshot, brief);
+            }
         }
         var verbosity = Personality.Instructions(settings.TalkMode);
         var messages = new List<object>
@@ -135,11 +149,9 @@ public sealed class ChatClient : IDisposable
     {
         if (options.Count == 0) throw new ArgumentException("当前界面没有可选项。");
         var offers = options.Select(option => new { id = option.Id, name = option.Name, detail = option.Detail, locked = option.Locked }).ToArray();
-        var advisorHint = snapshot.Advisor is { TopActions.Length: > 0 } adv
-            ? $"SpireNet（90%胜率强化学习模型）实时推荐：" +
-              (adv.WinRate is { } wr ? $"当前胜率 {wr * 100:0.0}%；" : "") +
-              string.Join("、", adv.TopActions.Take(3).Select((a, i) => $"{i + 1}.{a.Label}({a.Prob * 100:0.0}%)"))
-            : "";
+        snapshot = snapshot with { Advisor = snapshot.Teammates is { Length: > 0 }
+            ? null : AdvisorGuidance.ForOptions(snapshot.Advisor, options) };
+        var advisorHint = AdvisorGuidance.Summary(snapshot.Advisor);
         var messages = new List<object>
         {
             new { role = "system", content = "你是《杀戮尖塔 2》的中文陪玩搭子，现在只做一件事：从给定 options 里挑一个。" +
@@ -149,7 +161,7 @@ public sealed class ChatClient : IDisposable
                     : "如果界面要求选多张牌，可以再加 \"ids\" 数组按优先级列出；") +
                 "只能使用 options 中出现的 id；locked 为 true 的不能选；拿不准时选最保守的可用项。" +
                 (advisorHint.Length > 0
-                    ? "spirenet_advice 是高胜率强化学习模型的实时推荐；除非玩家明确要求其他选项，否则必须优先采纳与 spirenet_advice 最高概率对应的可用选项，并在 reason 中结合当前卡组自然解释原因。"
+                    ? "spirenet_advice 只含能与当前选项核对的推荐。动作概率与本局预计胜率不同。优先参考推荐并结合当前牌组解释，玩家明确要求优先。"
                     : "") +
                 CharacterGuidance.For(snapshot.Character) +
                 "run_plan 是玩家的长期策略（目标/姿态/偏好/指示），优先级高于你的默认偏好；如果与你的判断冲突，先服从玩家策略并在理由里简短说明风险。" +

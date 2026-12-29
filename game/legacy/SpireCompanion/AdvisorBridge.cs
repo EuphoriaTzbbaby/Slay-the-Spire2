@@ -50,6 +50,10 @@ internal static class AdvisorBridge
     public static void StartAutoPlay()
     {
         var advisor = Probe() ?? throw new InvalidOperationException("SpireAdvisor 未加载");
+        var status = advisor.Status();
+        if (!status.Connected || status.AutoPlay || SolverBridge.Owned ||
+            SolverBridge.Status() is { FullAuto: true } or { Deploying: true })
+            throw new InvalidOperationException("请先确认推理服务已连接，且没有其他自动操作。");
         owned = true;
         try
         {
