@@ -14,6 +14,12 @@ from spire_voice.xiaomianhua import XiaomianhuaRefiner, DEFAULT_XIAOMIANHUA_URL
 
 
 class SpeechIntegrationTests(unittest.TestCase):
+    def test_vosk_hand_homophone_is_only_fixed_for_readouts(self):
+        self.assertEqual(spoken_text("我 现在 有 几张 手排"), "我现在有几张手牌")
+        self.assertEqual(spoken_text("对 有 手排 有哪些？"), "队友手牌有哪些？")
+        self.assertEqual(spoken_text("帮我点手排"), "帮我点手排")
+        self.assertEqual(spoken_text("手排挡"), "手排挡")
+
     def test_correction_is_scoped_and_does_not_promote_uncertain_commands(self):
         self.assertEqual(spoken_text("对 有 下一步 怎么打"), "队友下一步怎么打")
         self.assertEqual(spoken_text("帮我选第二章。"), "帮我选第二张")

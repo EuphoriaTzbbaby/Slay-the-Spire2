@@ -117,6 +117,18 @@ internal static class AdvisorGuidanceChecks
         Check(LocalReadout.Answer(reward, "我的手牌怎么打") == null);
         Pass("Short factual questions use native values without requesting a network model");
 
+        var live = combat with { Advisor = attack.Current,
+            Room = new("Ui", "NCombatRoom", "", [new("ui:4", "结束回合", "", false)]) };
+        Check(await Ask(live, "下一步怎么打？") == "SpireNet 建议先出「打击」，消耗 1 点能量，目标是「邪教徒」。");
+        Check((await Ask(live, "我现在先出哪张牌")).Contains("「打击」"));
+        Check(AdvisorGuidance.Preview(live with { CanEndTurn = false }) == null);
+        Check(AdvisorGuidance.Preview(live with { Enemies = [] }) == null);
+        Check(AdvisorGuidance.Preview(live with { Advisor = attack.Current! with { FirstRowKnown = false } }) == null);
+        Check(AdvisorGuidance.Preview(live with { Cards = [.. combat.Cards, combat.Cards[0] with { Cost = "0" }] })!
+            .Contains("消耗") == false);
+        Check(AdvisorGuidance.Preview(live with { Advisor = rec with { TopActions = [new("结束回合", 1)] } })!.Contains("结束本回合"));
+        Pass("Natural next-action questions preview one checked live play without a chat model or a click");
+
         var clicks = new List<string>();
         Task<string> Pick(string text, GameSnapshot s) => offline.AskAsync(Settings, "", text, s, [], default,
             actions: new RoomCommandSession(s, (command, record, _) => {

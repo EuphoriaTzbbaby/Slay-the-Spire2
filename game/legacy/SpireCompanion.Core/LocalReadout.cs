@@ -9,6 +9,8 @@ public static class LocalReadout
     {
         var text = Regex.Replace(question.Trim(), @"[\s，。？！,.?!]", "");
         if (text.Length is 0 or > 60) return null;
+        if (Regex.IsMatch(text, @"^(?:我|我们|你)?(?:现在|这回合|当前)?(?:下一步怎么打|下一步打什么|下一张打什么|该出哪张牌?|先出哪张牌?|先打哪张牌?|怎么出牌)$"))
+            return AdvisorGuidance.Preview(snapshot);
         if (Regex.IsMatch(text, @"^(?:请|帮我)?(?:看看|看下|告诉我|说说|读一下)?(?:现在|当前)?(?:这几张牌|这三张牌|这[一二三四五六七八九十\d]张牌?|候选牌|奖励|选项|卡牌奖励)(?:分别)?(?:有哪[几些]张牌?|有哪些|是什么|叫什么|都有啥|是什么牌|列表|有哪些牌)$|^(?:现在|当前)?(?:有|能选|可以选)(?:哪几张牌|哪些牌|哪些选项|哪些奖励)$"))
             return Choices(snapshot, false, includeAdvisor: false);
         if (Regex.IsMatch(text, @"^(?:我)?(?:现在|当前)?(?:在|到)?第几层(?:了)?$"))

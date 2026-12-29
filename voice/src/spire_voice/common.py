@@ -21,6 +21,10 @@ def spoken_text(text: str) -> str:
     clean = compact(text)
     if not clean:
         return ""
+    # Vosk can hear 手牌 as 手排. Only rewrite a complete read-only hand query.
+    if re.fullmatch(r"(?:(?:我|我的|队友|对[有友油])?(?:现在|当前)?(?:还剩|还有|有)?(?:几|多少)张手排|"
+                    r"(?:我|我的|队友|对[有友油])?(?:现在|当前)?的?手排(?:有哪些牌?|有什么牌?|有啥牌?|是什么|还有什么牌))", clean):
+        clean = clean.replace("手排", "手牌")
     # Limit uncertain homophones of 队友 to read-only questions, never an imperative.
     clean = re.sub(r"^对[有友油](?=(?:手牌|下一步|奖励|状态|能量|还有多少|现在有))", "队友", clean)
     clean = re.sub(r"^((?:帮我|替我|队友|让队友)?选(?:择)?第[一二三四五六七八九十1-9])章$", r"\1张", clean)

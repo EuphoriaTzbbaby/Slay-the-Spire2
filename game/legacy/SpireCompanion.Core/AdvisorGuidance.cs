@@ -36,6 +36,21 @@ public static class AdvisorGuidance
         return parts;
     }
 
+    // A short spoken preview follows the same first-row rule as the button, without issuing an action.
+    public static string? Preview(GameSnapshot snapshot)
+    {
+        if (!snapshot.CanEndTurn || snapshot.Room is not (null or { Kind: "Ui" }) ||
+            ForSnapshot(snapshot) is not { FirstRowKnown: true, TopActions.Length: > 0 } advice) return null;
+        var label = GameText.Plain(advice.TopActions[0].Label);
+        if (label == "结束回合") return "SpireNet 建议结束本回合。";
+        var parts = Play(label);
+        var costs = snapshot.Cards.Where(card => GameText.Plain(card.Name) == parts[0])
+            .Select(card => card.Cost).Distinct().Take(2).ToArray();
+        var energy = costs is [var cost] && int.TryParse(cost, out var n) && n >= 0 ? $"，消耗 {n} 点能量" : "";
+        var target = parts.Length == 2 ? $"，目标是「{parts[1]}」" : "";
+        return $"SpireNet 建议先出「{parts[0]}」{energy}{target}。";
+    }
+
     public static AdvisorRecommendation? ForSnapshot(GameSnapshot snapshot)
     {
         if (snapshot.Advisor is not { } raw || snapshot.Teammates is { Length: > 0 }) return null;
