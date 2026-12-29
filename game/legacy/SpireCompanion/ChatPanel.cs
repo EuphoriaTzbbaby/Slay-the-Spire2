@@ -278,7 +278,10 @@ internal sealed partial class ChatPanel : IDisposable
         catch (Exception error) when (error is ProfileVaultException or System.Security.Cryptography.CryptographicException or ArgumentException or IOException or UnauthorizedAccessException or InvalidOperationException or PlatformNotSupportedException or System.Runtime.InteropServices.ExternalException or TypeInitializationException or DllNotFoundException or EntryPointNotFoundException or UriFormatException)
         { info.Text = "删除失败，请检查服务地址和本地档案权限。"; }
     }
-    public Action<CoopCue, int>? CoopCommand { get; set; }
+    public Action<CoopCue, string>? CoopCommand { get; set; }
+    public Func<CoopBotStatus>? DisplayedCoop { get; set; }
+    public Func<Task<CoopBotStatus>>? ReadCoop { get; set; }
+    private CancellationTokenSource? coopRead;
     private bool localCommand;
 
     public void SayCoop(string text)
@@ -320,7 +323,8 @@ internal sealed partial class ChatPanel : IDisposable
         voiceInterrupted = true;
         var previous = runningCommand?.HasSubmitted == true ? "" : runningQuestion;
         requestNumber++; // Includes a completed reply still waiting for the UI thread.
-        conversation.InterruptUnshownReply();
+        if (coopRead != null) coopRead.Cancel();
+        else conversation.InterruptUnshownReply();
         HideTyping();
         info.Text = runningCommand?.HasSubmitted == true ? "之前的点击已提交，我继续听你的补充。" : "我在听，等你补充完一起回答。";
         Interrupted?.Invoke();
@@ -368,13 +372,30 @@ internal sealed partial class ChatPanel : IDisposable
         try
         {
             if (text.Length == 0) { info.Text = "请输入消息。"; return; }
-            if (CoopCommand != null && CoopPolicy.Parse(displayedText ?? text) is { Cue: not CoopCue.None } command)
+            if (CoopCommand != null && ReadCoop != null && DisplayedCoop != null &&
+                CoopDialogue.Route(displayedText ?? text, DisplayedCoop()) is { } team)
             {
                 if (displayedText == null) { question.Text = ""; question.ReleaseFocus(); }
                 Append("你", displayedText ?? text);
+                Interrupted?.Invoke();
                 localCommand = true;
-                info.Text = "双人指令只发给队友。";
-                CoopCommand(command.Cue, command.Ordinal);
+                if (team.Refusal.Length > 0) { info.Text = "未执行队友操作。"; SayCoop(team.Refusal); }
+                else if (team.Cue != CoopCue.None)
+                {
+                    info.Text = "双人指令只发给队友。";
+                    CoopCommand(team.Cue, team.Option);
+                }
+                else
+                {
+                    coopRead = new CancellationTokenSource();
+                    runningRequestNumber = ++requestNumber;
+                    runningQuestion = text;
+                    voiceInterrupted = false;
+                    SetBusy(true);
+                    ShowTyping();
+                    info.Text = "正在读取队友自己的局面…";
+                    _ = ReadTeammateAsync(requestNumber, text, ReadCoop, FromFields(), key.Text, coopRead);
+                }
                 return;
             }
             var next = FromFields(); _ = next.RequestUri();
@@ -400,6 +421,27 @@ internal sealed partial class ChatPanel : IDisposable
         catch (ArgumentException error) { info.Text = error.Message; }
         catch (Exception) { info.Text = "当前状态暂不可读，请稍后再试。"; }
     }
+    private async Task ReadTeammateAsync(int number, string text, Func<Task<CoopBotStatus>> read,
+        ChatSettings config, string apiKey, CancellationTokenSource request)
+    {
+        string result;
+        try { result = await CoopDialogue.AskAsync(text, read, client, config, apiKey, request.Token).ConfigureAwait(false); }
+        catch (OperationCanceledException) { result = ""; }
+        catch (Exception) { result = "暂时无法读取队友的局面，请稍后再问。"; }
+        onMain(() =>
+        {
+            if (ReferenceEquals(coopRead, request)) coopRead = null;
+            request.Dispose();
+            if (disposed || number != runningRequestNumber) return;
+            HideTyping();
+            SetBusy(false);
+            runningQuestion = "";
+            if (number != requestNumber || result.Length == 0) { info.Text = "已停止读取队友状态。"; return; }
+            info.Text = "已读取队友状态，没有执行操作。";
+            SayCoop("队友：" + result);
+        });
+    }
+
     private async Task CompleteAsync(int number, ChatSettings config, string apiKey, string text, GameSnapshot snapshot, string liveState, RoomCommandSession? actions)
     {
         try
@@ -497,7 +539,7 @@ internal sealed partial class ChatPanel : IDisposable
         if (!busy) return;
         cancelRequested = true;
         requestNumber++; // Suppress a reply already queued for the next game frame as well.
-        conversation.Cancel(); probe?.Cancel(); info.Text = runningCommand?.HasSubmitted == true ? "正在停止后续操作，已提交的点击不会撤销。" : "正在取消请求…";
+        conversation.Cancel(); probe?.Cancel(); coopRead?.Cancel(); info.Text = runningCommand?.HasSubmitted == true ? "正在停止后续操作，已提交的点击不会撤销。" : "正在取消请求…";
     }
     private void SetBusy(bool value)
     {
@@ -619,6 +661,6 @@ internal sealed partial class ChatPanel : IDisposable
     }
     public void Dispose()
     {
-        disposed = true; requestNumber++; probe?.Cancel(); profiles.Dispose(); conversation.Dispose(); client.Dispose();
+        disposed = true; requestNumber++; probe?.Cancel(); coopRead?.Cancel(); profiles.Dispose(); conversation.Dispose(); client.Dispose();
     }
 }

@@ -46,6 +46,17 @@ internal static class CoopChecks
         Check("finish low hp first", CoopPolicy.Next(CoopCue.Act, 3, 0, 0, [bash, hit], [new(1, 65, 0), new(3, 6, 1)], 0)
             == new CoopMove(0, 3));
 
+        Check("one step shares the normal planner, then stops", Next(CoopCue.Step, [hit, defend], incoming: 9) ==
+            Next(CoopCue.Act, [hit, defend], incoming: 9) && Next(CoopCue.Step, [hit], count: 1) == null);
+        Check("automatic handoff finds a legal target without overriding side orders",
+            Next(CoopCue.Act, [hit with { Targets = [3] }]) == new CoopMove(0, 3));
+        CoopMove? Finish(CoopPlayable[] cards, int hp = 12) =>
+            CoopPolicy.Next(CoopCue.Act, 2, 0, 10, cards, [new(1, hp, 0)], 0);
+        Check("spend energy on a two-card finish over redundant block",
+            Finish([hit, hit with { Index = 2 }, defend]) == new CoopMove(0, 1));
+        Check("do not reuse one zero-cost attack in a combination",
+            Finish([hit with { Cost = 0 }, defend, hit with { Damage = 1, Index = 2 }]) == new CoopMove(4, -1));
+
         var status = new CoopBotStatus(true, false, "", Stamp: "current");
         var order = new CoopOrder(1, "current", CoopCue.Act);
         Check("only matching state", CoopPolicy.Matches(order, status) && !CoopPolicy.Matches(order, status with { Stamp = "old" }));

@@ -10,7 +10,7 @@ internal sealed partial class CompanionPanel
     private MenuButton coopOptions = null!;
     private string coopOptionsKey = "", lastAutoTurn = "";
     private string[] optionIds = [];
-    private long coopSequence = DateTime.UtcNow.Ticks, awaitingTurn;
+    private long coopSequence = DateTime.UtcNow.Ticks, awaitingOrder, acceptedSequence;
     private bool pauseRequested;
 
     private void CreateCoopHud(CanvasLayer layer)
@@ -27,7 +27,11 @@ internal sealed partial class CompanionPanel
         coopStatus.AddThemeFontSizeOverride("font_size", 21);
         row.AddChild(coopStatus);
         coopAct = new Button { Text = "到你了", TooltipText = "交给队友行动，只操作队友自己的角色" };
-        coopAct.Pressed += () => IssueCoop(CoopCue.Act);
+        coopAct.Pressed += () =>
+        {
+            if (CoopPolicy.DefaultChoice(lastCoop.Snapshot?.Room) is { } item) IssueCoop(CoopCue.Choose, item.Id);
+            else IssueCoop(CoopCue.Act);
+        };
         coopOptions = new MenuButton { Text = "选项", TooltipText = "选择战术，或指定队友的个人选项" };
         coopOptions.GetPopup().IdPressed += id =>
         {
@@ -59,7 +63,7 @@ internal sealed partial class CompanionPanel
         mainQueue.Enqueue(() =>
         {
             coopPolling = false;
-            if (status.Online && status.Sequence < lastCoop.Sequence) return;
+            if (status.Online && status.Sequence < Math.Max(lastCoop.Sequence, acceptedSequence)) return;
             if (status.Online && status.Sequence == coopSequence && !coopBusy)
                 pauseRequested = status.Paused;
             lastCoop = status;
@@ -82,11 +86,12 @@ internal sealed partial class CompanionPanel
                 status.Ended ? "已结束回合" : status.Waiting ? "已跟票" : shared ? "等你投票" :
                 s.Room?.Title ?? (canTurn ? $"能量 {s.Energy} · 待命" : "等待结算");
             coopStatus.Text = s == null ? hint : $"队友  HP {s.Hp}/{s.MaxHp}  ·  {hint}";
-            coopStatus.TooltipText = status.Paused ? "可在队友窗口手动接管。" + status.LastAction : status.LastAction;
+            coopStatus.TooltipText = status.Paused ? "可在队友窗口手动接管。" + status.LastAction :
+                status.NextPlay.Length == 0 ? status.LastAction : $"下一步预计{status.NextPlay}\n上次操作：{status.LastAction}";
             SetCoopMenu(canTurn, options);
-            if (!status.Busy && status.Online && awaitingTurn > 0 && status.Sequence == awaitingTurn && !coopBusy)
+            if (!status.Busy && status.Online && awaitingOrder > 0 && status.Sequence == awaitingOrder && !coopBusy)
             {
-                awaitingTurn = 0;
+                awaitingOrder = 0;
                 chat.SayCoop("队友：" + status.LastAction);
             }
             if (s?.Teammates is not [{ EndedTurn: true }]) return;
@@ -116,7 +121,7 @@ internal sealed partial class CompanionPanel
         if (FontManager.GetSubstituteFont("zhs", FontType.Regular) is { } font) popup.AddThemeFontOverride("font", font);
         if (combat)
         {
-            foreach (var (action, label) in new[] { (CoopCue.Left,"集火左边"), (CoopCue.Right,"集火右边"),
+            foreach (var (action, label) in new[] { (CoopCue.Step,"只出一张"), (CoopCue.Left,"集火左边"), (CoopCue.Right,"集火右边"),
                 (CoopCue.Defend,"先叠甲"), (CoopCue.Bash,"先挂易伤"), (CoopCue.End,"队友结束回合") })
                 popup.AddItem(label, (int)action);
             return;
@@ -130,37 +135,32 @@ internal sealed partial class CompanionPanel
         }
     }
 
-    private void HandleCoopCommand(CoopCue cue, int ordinal)
-    {
-        if (cue == CoopCue.Choose)
-        {
-            if (ordinal < 1 || ordinal > optionIds.Length) { chat.Notify("该编号不在当前队友选项中。"); return; }
-            IssueCoop(cue, optionIds[ordinal - 1]);
-        }
-        else IssueCoop(cue);
-    }
-
     private void IssueCoop(CoopCue cue, string option = "")
     {
         bool pauseOrder = cue is CoopCue.Pause or CoopCue.Hold;
-        if (pauseOrder) { pauseRequested = true; awaitingTurn = 0; }
+        if (pauseOrder) { pauseRequested = true; awaitingOrder = 0; }
+        else if (coopBusy || awaitingOrder > 0)
+        { chat.Notify("请等队友这一步结算，或点暂停接手。"); return; }
         if (!pauseOrder && cue != CoopCue.Resume)
         {
             if (pauseRequested || lastCoop.Paused) { chat.Notify("队友已暂停，请先恢复。"); return; }
-            if (coopBusy || lastCoop.Busy) { chat.Notify("队友正在行动，可点暂停接手。"); return; }
+            if (lastCoop.Busy) { chat.Notify("队友正在行动，可点暂停接手。"); return; }
             if (GameReader.PairPlayer() == null || !lastCoop.Online || lastCoop.Stamp == "")
             { chat.Notify("双人跑局还未就绪。"); return; }
-            if (lastCoop.Shared) { chat.Notify("请在主窗口投票，队友将跟随你。"); return; }
+            if (lastCoop.Shared || lastCoop.Waiting) { chat.Notify("请在主窗口投票，队友将跟随你。"); return; }
             if (cue == CoopCue.Act && lastCoop.Snapshot?.Room is { } room)
             {
-                if (CoopPolicy.DefaultChoice(room) is not { } pick)
+                if (room.Kind is "Reward" or "Relic" || CoopPolicy.DefaultChoice(room) is not { } pick)
                 { chat.Notify("请从顶部选项指定队友要做的事。"); return; }
                 cue = CoopCue.Choose;
                 option = pick.Id;
             }
         }
+        if (cue is CoopCue.Step or CoopCue.Pause or CoopCue.Hold &&
+            lastCoop.Snapshot is { Teammates: [{ EndedTurn: true }] } snapshot)
+            lastAutoTurn = $"{snapshot.Floor}/{snapshot.CombatTurn}";
         coopBusy = true;
-        coopAct.Disabled = true;
+        coopAct.Disabled = coopOptions.Disabled = true;
         var order = new CoopOrder(++coopSequence, lastCoop.Stamp, cue, option);
         GD.Print($"[Coop] submit #{order.Sequence} {cue}");
         _ = SendCoopAsync(order);
@@ -175,10 +175,11 @@ internal sealed partial class CompanionPanel
             coopBusy = false;
             coopPollTimer = 0;
             GD.Print($"[Coop] receipt #{order.Sequence} ok={result.Ok} {result.Message}");
+            if (result.Ok) acceptedSequence = order.Sequence;
             if (result.Ok && order.Cue == CoopCue.Resume) pauseRequested = false;
-            if (result.Ok && CoopPolicy.IsTurn(order.Cue) && order.Cue != CoopCue.Hold)
+            if (result.Ok && (CoopPolicy.IsTurn(order.Cue) || order.Cue == CoopCue.Choose))
             {
-                awaitingTurn = order.Sequence;
+                awaitingOrder = order.Sequence;
                 chat.Notify(result.Message);
             }
             else chat.SayCoop("队友：" + result.Message);

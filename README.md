@@ -40,7 +40,7 @@ git submodule update --init --recursive
 
 ## 当前状态
 
-已有三个上游项目；正式 C# 工程位于 game/legacy/，具备状态快照、模型聊天、局外自动操作及 CombatSolver 桥接。策略优化由另外两位同学推进，游戏负责人集中处理集成、交互、发布与语音联调。具体游戏实测进度见下方进度文档。
+正式 C# 工程在 [game/legacy/](game/legacy/README.md)。单人模式读取当前牌局，对接可选的 SpireAdvisor / SpireNet 推荐、单步和自动爬塔。没有加载 SpireAdvisor 时可使用 CombatSolver 战斗桥接。输入“现在能选哪些牌”可以核对奖励，说“帮我选第二张”只操作一次。
 
 语音基本调试版已加入三种交流模式：**文字→文字、语音→文字、语音→语音（保留文字）**，当前 AI 默认文字回复。QQ 会在后台按需启动语音服务并持续监听，再按 QQ 关闭收音；每句停顿后自动接收下一句，日常不需要终端。开发机首次 `python3 scripts/voice_dev.py setup` 后重新安装 Mod，自动配置本机入口；面向玩家的包须附带同平台语音运行时及模型，Windows 包通过 `package_release.py --voice-runtime` 纳入。现有纯文字包不具备独立语音组件。Windows 音频与完整玩家安装包仍待实机验收，详见 [voice/README.md](voice/README.md)。
 
@@ -48,7 +48,7 @@ git submodule update --init --recursive
 
 ## 双人同机试玩
 
-在安装了游戏的 Apple Silicon Mac 上运行以下命令。主端选角并确认出发，副端自动加入。地图按玩家投票前进，战斗可点「到你了」交接，或点「暂停」手动接管。副端按本地规则使用自己的手牌，独立领取奖励。
+在安装了游戏的 Apple Silicon Mac 上运行以下命令。主端选角并确认出发，副端自动加入。地图按玩家投票前进，战斗可点「到你了」交接，或点「暂停」手动接管。副端按本地规则使用自己的手牌，独立领取奖励。可以先问“队友下一步怎么打”，再说“队友只出一张”。问“队友该拿哪张”按队友自己的牌组和奖励分析。
 
 ```bash
 python3 scripts/game_dev.py build

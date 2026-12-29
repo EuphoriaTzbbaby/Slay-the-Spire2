@@ -9,6 +9,7 @@ namespace SpireCompanion;
 internal static class LocalProbe
 {
     internal static Action<string>? HostAction;
+    internal static string LatestTeamReply = "";
 
     public static void Start(SceneTree tree)
     {
@@ -49,6 +50,7 @@ internal static class LocalProbe
                 if (command == "state") reply = JsonSerializer.Serialize(GameReader.ReadChoiceSnapshot());
                 else if (!CoopLobby.IsHost || GameReader.PairPlayer() == null || HostAction == null)
                     throw new InvalidOperationException("测试主端未就绪");
+                else if (command == "team_reply") reply = JsonSerializer.Serialize(LatestTeamReply);
                 else { HostAction(command); reply = "ok"; }
             }
             catch (Exception e) { reply = "error " + e.GetBaseException().Message; }
@@ -77,6 +79,7 @@ internal sealed partial class CompanionPanel
     // Simulate explicit human inputs. All bot commands use the ordinary panel and authenticated client.
     private void BindTestInputs()
     {
+        chat.ReplyReady += text => { if (text.StartsWith("队友：")) LocalProbe.LatestTeamReply = text; };
         LocalProbe.HostAction = code =>
         {
             switch (code)
@@ -93,8 +96,13 @@ internal sealed partial class CompanionPanel
                     if (GameReader.PlayPairStep(me, CoopCue.Act, 0) == null) GameReader.EndTurn();
                     break;
                 default:
-                    if (code.StartsWith("text ") && CoopPolicy.Parse(code[5..]).Cue != CoopCue.None &&
-                        chat.SubmitExternal(code[5..])) break;
+                    if (code.StartsWith("text ") &&
+                        (code[5..] is "队友手牌有哪些" or "队友下一步怎么打" or "队友奖励有哪些" ||
+                         CoopDialogue.Route(code[5..], lastCoop) is { Cue: not CoopCue.None }))
+                    {
+                        LocalProbe.LatestTeamReply = "";
+                        if (chat.SubmitExternal(code[5..])) break;
+                    }
                     if (code.StartsWith("room ") && GameReader.ReadChoiceSnapshot().Room is { } room &&
                         room.Options.Any(x => x.Id == code[5..] && !x.Locked) && GameReader.SubmitChoice(room.Kind, code[5..])) break;
                     throw new InvalidOperationException("控件暂不可用或测试指令不受支持");

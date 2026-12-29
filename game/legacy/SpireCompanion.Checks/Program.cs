@@ -150,6 +150,7 @@ Check("CoopTurnPlanner parses valid plays, filters out-of-range indices, and des
     Require(CoopTurnPlanner.IsCoopCombatCommand("集火左边") && CoopTurnPlanner.IsCoopCombatCommand("到你了"));
 });
 passed += CoopChecks.Run();
+passed += await TeamDialogueChecks.RunAsync();
 passed += ChatChecks.RunAsync().GetAwaiter().GetResult();
 passed += await ConversationFocusChecks.RunAsync();
 passed += await CommandChecks.RunAsync();

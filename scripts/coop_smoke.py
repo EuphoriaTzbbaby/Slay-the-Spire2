@@ -80,7 +80,7 @@ class Trial:
         value = reply.read_text(encoding="utf8")
         if value.startswith("error "):
             raise RuntimeError(code + " " + value)
-        return json.loads(value) if code == "state" else None
+        return json.loads(value) if code in ("state", "team_reply") else None
 
     def pace(self, seconds):
         if self.recording:
@@ -117,6 +117,37 @@ class Trial:
         self.event("combat", enemies=[x["Name"] for x in d["Snapshot"]["Enemies"]])
         time.sleep(.9)
 
+    def ask_team(self, text):
+        before = self.request()
+        self.send("text " + text)
+        end = time.monotonic() + 5
+        reply = ""
+        while not reply and time.monotonic() < end:
+            reply = self.send("team_reply")
+        self.require(reply and self.request()["Sequence"] == before["Sequence"], "查询未返回或误触发队友行动")
+        self.event("team_readout", question=text, answer=reply)
+        return reply
+
+    def check_single_step(self):
+        initial = self.wait(self.ready)
+        guest = initial["Snapshot"]
+        before = self.send("state")
+        hand = self.ask_team("队友手牌有哪些")
+        self.require(guest["Hand"] and all(name in hand for name in guest["Hand"]), "队友手牌播报错误")
+        preview = self.ask_team("队友下一步怎么打")
+        self.require(initial["NextPlay"] and initial["NextPlay"] in preview, "队友预览不一致")
+        self.send("text 队友只出一张")
+        done = self.wait(lambda d, s: d["Sequence"] > initial["Sequence"] and not d["Busy"])
+        self.require(not done["Ended"] and "只出这一张" in done["LastAction"], "单步意外结束或没有回执")
+        time.sleep(.85)
+        check = self.request()
+        after = self.send("state")
+        played = done["LastAction"].split("。")[0]
+        self.require(played in preview and len(check["Snapshot"]["Hand"]) == len(guest["Hand"]) - 1 and
+                     check["Sequence"] == done["Sequence"] and not check["Ended"], "出牌和预览不符或多打了一张")
+        self.require(before["Hand"] == after["Hand"] and before["Energy"] == after["Energy"], "单步改动主端")
+        self.event("one_card_only", played=played, energy=check["Snapshot"]["Energy"])
+
     def check_pause(self):
         initial = self.request()
         before = self.send("state")
@@ -141,6 +172,8 @@ class Trial:
         self.event("resumed")
         time.sleep(2.7 if self.recording else .85)
         self.require(self.request()["Snapshot"]["Hand"] == check["Snapshot"]["Hand"], "恢复时自动重放了计划")
+        if not self.recording:
+            self.check_single_step()
         self.send("act")
         self.event("button_handoff")
         done = self.wait(lambda d, s: d["Ended"] and not d["Busy"])
@@ -206,7 +239,7 @@ class Trial:
             self.event("bot_loot", loot=first["Name"])
             time.sleep(.85)
             self.send("act")
-            self.wait(lambda nxt, s: nxt["Sequence"] > d["Sequence"] and nxt["Stamp"] != d["Stamp"])
+            self.wait(lambda nxt, s: nxt["Sequence"] > d["Sequence"] and not nxt["Busy"] and nxt["Stamp"] != d["Stamp"])
             self.pace(1)
         self.wait(lambda d, s: (s.get("Room") or {}).get("Kind") == "Reward")
         for _ in range(8):
@@ -226,8 +259,15 @@ class Trial:
             self.send("menu")
             self.pace(3)
             self.send("dismiss")
-        self.send("text 队友选第二张")
-        self.wait(lambda d, s: len(s["Deck"]) == len(bot["Deck"]) + 1)
+        picks = [item["Name"] for item in bot["Room"]["Options"] if item["Id"] != "skip"]
+        if not self.recording:
+            reply = self.ask_team("队友奖励有哪些")
+            self.require(all(name in reply for name in picks), "奖励播报缺少队友实际选项")
+            self.require(host_card in picks or host_card not in reply, "主端奖励混入队友播报")
+        self.send("text 队友选第二张" if self.recording or picks.count(bot_card) != 1 else "text 队友选" + bot_card)
+        settled = self.wait(lambda d, s: not d["Busy"] and len(s["Deck"]) == len(bot["Deck"]) + 1)
+        self.require(bot_card in settled["LastAction"] and "已加入" in settled["LastAction"], "缺少队友牌组确认")
+        self.event("guest_receipt", result=settled["LastAction"])
         self.pace(2)
         self.send("room 0")
         time.sleep(1.8)

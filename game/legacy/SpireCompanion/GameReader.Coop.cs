@@ -1,6 +1,7 @@
 using MegaCrit.Sts2.Core.Combat;
 using MegaCrit.Sts2.Core.Context;
 using MegaCrit.Sts2.Core.Entities.Cards;
+using MegaCrit.Sts2.Core.Entities.Creatures;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.MonsterMoves.Intents;
@@ -59,16 +60,22 @@ internal static partial class GameReader
         return (true, false, events.GetPlayerVote(fellow)?.ToString());
     }
 
-    public static bool CanPairAct(Player player) => !PairBlocked && player.Creature.IsAlive && !HasEnded(player) &&
-        NMapScreen.Instance?.IsOpen != true && NOverlayStack.Instance?.Peek() == null && Read().CanEndTurn;
+    public static bool CanPairAct(Player player, GameSnapshot? snapshot = null) => !PairBlocked && player.Creature.IsAlive && !HasEnded(player) &&
+        NMapScreen.Instance?.IsOpen != true && NOverlayStack.Instance?.Peek() == null && (snapshot ?? Read()).CanEndTurn;
 
-    /// <summary>Choose from this frame's legal attacks and blocks and submit at most one card.</summary>
-    public static CardModel? PlayPairStep(Player me, CoopCue cue, int played)
+    private sealed record PairPlay(CardModel Card, Creature? Target, string Preview);
+
+    // Preview and execution share the same legal moves. Never cache a live card between frames.
+    public static string PreviewPairStep(Player me, GameSnapshot snapshot)
     {
-#if !COOP_QA
-        if (!CoopLobby.IsBot) throw new InvalidOperationException("主窗口由玩家控制");
-#endif
-        if (PairPlayer() != me || !CanPairAct(me) || me.PlayerCombatState is not { } player ||
+        if (!CoopLobby.IsBot || !CanPairAct(me, snapshot)) return "";
+        try { return PlanPairStep(me, CoopCue.Step, 0)?.Preview ?? ""; }
+        catch (InvalidOperationException) { return ""; }
+    }
+
+    private static PairPlay? PlanPairStep(Player me, CoopCue cue, int played)
+    {
+        if (me.PlayerCombatState is not { } player ||
             CombatManager.Instance.DebugOnlyGetState() is not { } combat)
             throw new InvalidOperationException("当前回合不可操作");
         var enemies = combat.HittableEnemies.Where(x => x.IsAlive && x.CombatId != null).ToArray();
@@ -101,6 +108,22 @@ internal static partial class GameReader
         if (moveToPlay == null) return null;
         var chosen = cards[moveToPlay.CardIndex];
         var target = moveToPlay.TargetIndex < 0 ? null : enemies[moveToPlay.TargetIndex];
+        var costNow = chosen.EnergyCost.GetAmountToSpend();
+        var summary = $"先出「{Text(chosen.Title)}」，消耗 {costNow} 点能量";
+        if (target?.Monster != null) summary += $"，目标是「{Text(target.Monster.Title)}」";
+        else if (incoming > me.Creature.Block) summary += $"，当前预计还差 {incoming - me.Creature.Block} 点格挡";
+        return new(chosen, target, summary + "。");
+    }
+
+    public static CardModel? PlayPairStep(Player me, CoopCue cue, int played)
+    {
+#if !COOP_QA
+        if (!CoopLobby.IsBot) throw new InvalidOperationException("主窗口由玩家控制");
+#endif
+        if (PairPlayer() != me || !CanPairAct(me)) throw new InvalidOperationException("当前回合不可操作");
+        var play = PlanPairStep(me, cue, played);
+        if (play == null) return null;
+        var (chosen, target, _) = play;
         if (target != null && (!target.IsAlive || !chosen.CanPlayTargeting(target)) ||
             !chosen.CanPlay() || !chosen.TryManualPlay(target))
             throw new InvalidOperationException("游戏拒绝了当前出牌，已停止");

@@ -290,7 +290,12 @@ internal sealed partial class CompanionPanel
         voice.IntentReceived += (session, id, intent) => QueueVoice(session, () => HandleVoiceIntent(id, intent));
 
         chat = new ChatPanel(chatBody, settingsBody, mainQueue.Enqueue);
-        if (CoopLobby.Paired) chat.CoopCommand = HandleCoopCommand;
+        if (CoopLobby.Paired)
+        {
+            chat.CoopCommand = IssueCoop;
+            chat.DisplayedCoop = () => lastCoop;
+            chat.ReadCoop = coop.GetStatusAsync;
+        }
         chat.InterruptSpeech += () => _ = StopPlaybackForInputAsync();
         chat.PlanProvider = () => plan.Describe();
         chat.Interrupted += () =>
